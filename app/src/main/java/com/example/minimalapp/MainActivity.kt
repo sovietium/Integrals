@@ -43,6 +43,8 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
@@ -53,9 +55,11 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -71,12 +75,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 private val EXPENSE_CATEGORIES =
     listOf("餐饮", "交通", "购物", "居住", "娱乐", "医疗", "学习", "其他")
@@ -84,7 +90,8 @@ private val EXPENSE_CATEGORIES =
 private val INCOME_CATEGORIES =
     listOf("生活费", "工资", "兼职", "其他")
 
-private val TIME_FMT = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+/** 列表只显示时分 —— 日期已经在顶部导航里了，不必每条重复 */
+private val HOUR_FMT = SimpleDateFormat("HH:mm", Locale.getDefault())
 
 private val INCOME_GREEN = Color(0xFF2E7D32)
 
@@ -113,9 +120,11 @@ private fun LedgerScreen(store: RecordStore) {
     var showAddSheet by remember { mutableStateOf(false) }
     var showManageSheet by remember { mutableStateOf(false) }
 
-    // 当前查看的年月，用「年*12 + 月(0-11)」这一个整数表示，比较和加减都最省事
-    var selectedYm by remember { mutableIntStateOf(currentYm()) }
-    val thisMonthYm = remember { currentYm() }
+    // 当前查看的日期，编码为 yyyyMMdd 整数（如 20261122），比较和排序都直接
+    var selectedDay by remember { mutableIntStateOf(todayDayKey()) }
+    val today = remember { todayDayKey() }
+    var showDatePicker by remember { mutableStateOf(false) }
+    var deletingRecord by remember { mutableStateOf<Record?>(null) }
 
     fun update(newList: List<Record>) {
         records = newList
@@ -213,19 +222,20 @@ private fun LedgerScreen(store: RecordStore) {
         }
     }
 
-    // 只显示选中月份的记录；records 或 selectedYm 变化时重算
-    val monthRecords = remember(records, selectedYm) {
-        records.filter { ymOf(it.ts) == selectedYm }
+    // 只显示选中那一天的记录
+    val dayRecords = remember(records, selectedDay) {
+        records.filter { dayOf(it.ts) == selectedDay }
     }
 
     Scaffold(
         topBar = {
-            MonthHeader(
-                ym = selectedYm,
-                monthRecords = monthRecords,
-                canGoNext = selectedYm < thisMonthYm,
-                onPrev = { selectedYm-- },
-                onNext = { if (selectedYm < thisMonthYm) selectedYm++ },
+            DayHeader(
+                dayKey = selectedDay,
+                dayRecords = dayRecords,
+                canGoNext = selectedDay < today,
+                onPrev = { selectedDay = shiftDay(selectedDay, -1) },
+                onNext = { if (selectedDay < today) selectedDay = shiftDay(selectedDay, 1) },
+                onPickDate = { showDatePicker = true },
                 onMore = { showDataSheet = true }
             )
         },
@@ -235,8 +245,8 @@ private fun LedgerScreen(store: RecordStore) {
             }
         }
     ) { innerPadding ->
-        if (monthRecords.isEmpty()) {
-            EmptyState(ym = selectedYm, modifier = Modifier.padding(innerPadding))
+        if (dayRecords.isEmpty()) {
+            EmptyState(dayKey = selectedDay, modifier = Modifier.padding(innerPadding))
         } else {
             LazyColumn(
                 modifier = Modifier
@@ -245,10 +255,10 @@ private fun LedgerScreen(store: RecordStore) {
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 88.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(monthRecords, key = { it.id }) { record ->
+                items(dayRecords, key = { it.id }) { record ->
                     RecordRow(
                         record = record,
-                        onDelete = { update(records.filterNot { it.id == record.id }) }
+                        onDelete = { deletingRecord = record }
                     )
                 }
             }
@@ -272,8 +282,8 @@ private fun LedgerScreen(store: RecordStore) {
                     payMethod = payMethod
                 )
                 update((records + newRecord).sortedByDescending { it.ts })
-                // 翻在历史月份时记账，新记录其实落在当月，跳过去才能看见
-                selectedYm = ymOf(now)
+                // 翻在别的日期时记账，新记录其实落在今天，跳过去才能看见
+                selectedDay = dayOf(now)
                 showAddSheet = false
             }
         )
@@ -346,6 +356,74 @@ private fun LedgerScreen(store: RecordStore) {
         )
     }
 
+    if (showDatePicker) {
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = dayKeyToUtcMillis(selectedDay),
+            // 未来的日子没有账可记，直接禁掉，避免翻到一片空白
+            selectableDates = object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean =
+                    utcTimeMillis <= dayKeyToUtcMillis(today)
+            }
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    pickerState.selectedDateMillis?.let { selectedDay = utcMillisToDayKey(it) }
+                    showDatePicker = false
+                }) { Text("确定") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) { Text("取消") }
+            }
+        ) {
+            DatePicker(state = pickerState)
+        }
+    }
+
+    // 删除要先确认：金额和备注都摆出来，防手滑
+    deletingRecord?.let { r ->
+        AlertDialog(
+            onDismissRequest = { deletingRecord = null },
+            title = { Text("删除这笔记录") },
+            text = {
+                Column {
+                    Text(
+                        text = "${r.category}   ${HOUR_FMT.format(Date(r.ts))}   " +
+                            (if (r.isExpense) "-" else "+") + formatYuan(r.cents)
+                    )
+                    if (r.note.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = r.note,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "删除后无法恢复。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    update(records.filterNot { it.id == r.id })
+                    deletingRecord = null
+                }) {
+                    Text("删除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingRecord = null }) { Text("取消") }
+            }
+        )
+    }
+
     pendingImport?.let { parsed ->
         AlertDialog(
             onDismissRequest = { pendingImport = null },
@@ -388,35 +466,36 @@ private fun LedgerScreen(store: RecordStore) {
 }
 
 /**
- * 顶部：月份切换 + 该月支出/收入合计 +（按需展开的）方式明细。
+ * 顶部：日期导航 + 当天支出/收入合计 +（按需展开的）方式明细。
  *
+ * 左右箭头切上一天/下一天，点中间的日期弹出日历，可跳到任意一天。
  * 不用 TopAppBar 是因为它高度固定 64dp，塞不下多行内容。
- * 展开状态放在本组件内部：切换月份时保留，重启 App 后回到收起。
  */
 @Composable
-private fun MonthHeader(
-    ym: Int,
-    monthRecords: List<Record>,
+private fun DayHeader(
+    dayKey: Int,
+    dayRecords: List<Record>,
     canGoNext: Boolean,
     onPrev: () -> Unit,
     onNext: () -> Unit,
+    onPickDate: () -> Unit,
     onMore: () -> Unit
 ) {
     var expandedType by remember { mutableStateOf<Int?>(null) }
 
-    val expense = remember(monthRecords) {
-        monthRecords.filter { it.isExpense }.sumOf { it.cents }
+    val expense = remember(dayRecords) {
+        dayRecords.filter { it.isExpense }.sumOf { it.cents }
     }
-    val income = remember(monthRecords) {
-        monthRecords.filterNot { it.isExpense }.sumOf { it.cents }
+    val income = remember(dayRecords) {
+        dayRecords.filterNot { it.isExpense }.sumOf { it.cents }
     }
 
     // 该类是否有带方式的记录 —— 没有就不显示箭头，避免点了没内容的空入口
-    fun hasMethodOf(type: Int) = monthRecords.any { it.type == type && it.payMethod.isNotBlank() }
+    fun hasMethodOf(type: Int) = dayRecords.any { it.type == type && it.payMethod.isNotBlank() }
 
     // 按方式汇总，金额降序，「未指定」始终排最后
     fun breakdownOf(type: Int): List<Pair<String, Long>> =
-        monthRecords.filter { it.type == type }
+        dayRecords.filter { it.type == type }
             .groupBy { it.payMethod }
             .map { (m, list) -> m to list.sumOf { it.cents } }
             .sortedWith(
@@ -446,22 +525,38 @@ private fun MonthHeader(
                 IconButton(onClick = onPrev) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                        contentDescription = "上一月"
+                        contentDescription = "前一天"
                     )
                 }
 
-                Text(
-                    text = ymLabel(ym),
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    textAlign = TextAlign.Center
-                )
+                // 点中间这一段弹日历，左右箭头只是切相邻的一天
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onPickDate)
+                        .padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = dayLabel(dayKey),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowDown,
+                        contentDescription = "选择日期",
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.outline
+                    )
+                }
 
                 IconButton(onClick = onNext, enabled = canGoNext) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = "下一月",
+                        contentDescription = "后一天",
                         tint = if (canGoNext) {
                             MaterialTheme.colorScheme.onSurface
                         } else {
@@ -578,10 +673,10 @@ private fun AmountToggle(
 }
 
 @Composable
-private fun EmptyState(ym: Int, modifier: Modifier = Modifier) {
+private fun EmptyState(dayKey: Int, modifier: Modifier = Modifier) {
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Text(
-            text = "${ymLabel(ym)}\n还没有记录\n点右下角 + 记第一笔",
+            text = "${dayLabel(dayKey)}\n这天没有记录\n点右下角 + 记一笔",
             textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -589,51 +684,72 @@ private fun EmptyState(ym: Int, modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * 一行账目。拆成三层，避免时间 / 方式 / 备注挤在同一行互相抢宽度：
+ *   第一行：分类 + 金额 + 删除
+ *   第二行：时间 · 方式
+ *   第三行：备注（非空才显示，最多两行后省略）
+ *
+ * 顶部已经显示当前日期，所以这里不再重复日期，只留时分 —— 这一改能省出
+ * 好几个字符的宽度，方式名才不会被挤掉。
+ */
 @Composable
 private fun RecordRow(record: Record, onDelete: () -> Unit) {
     Card(modifier = Modifier.fillMaxWidth()) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 12.dp)
         ) {
-            Column(Modifier.weight(1f)) {
-                Text(record.category, style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(2.dp))
-                val subtitle = buildString {
-                    append(TIME_FMT.format(Date(record.ts)))
-                    if (record.payMethod.isNotBlank()) {
-                        append(" · ")
-                        append(record.payMethod)
-                    }
-                    if (record.note.isNotBlank()) {
-                        append(" · ")
-                        append(record.note)
-                    }
-                }
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
+                    text = record.category,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium
                 )
+                Text(
+                    text = (if (record.isExpense) "-" else "+") + formatYuan(record.cents),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (record.isExpense) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        INCOME_GREEN
+                    }
+                )
+                IconButton(onClick = onDelete) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = "删除",
+                        tint = MaterialTheme.colorScheme.outline
+                    )
+                }
             }
 
-            Spacer(Modifier.width(8.dp))
-
+            val subtitle = buildString {
+                append(HOUR_FMT.format(Date(record.ts)))
+                if (record.payMethod.isNotBlank()) {
+                    append(" · ")
+                    append(record.payMethod)
+                }
+            }
             Text(
-                text = (if (record.isExpense) "-" else "+") + formatYuan(record.cents),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = if (record.isExpense) MaterialTheme.colorScheme.onSurface else INCOME_GREEN
+                text = subtitle,
+                modifier = Modifier.padding(end = 12.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
             )
 
-            IconButton(onClick = onDelete) {
-                Icon(
-                    imageVector = Icons.Default.Delete,
-                    contentDescription = "删除",
-                    tint = MaterialTheme.colorScheme.outline
+            if (record.note.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = record.note,
+                    modifier = Modifier.padding(end = 12.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -1004,23 +1120,68 @@ private fun ManageMethodsSheet(
     }
 }
 
-/* ---------------- 年月的整数表示：year * 12 + month(0-11) ---------------- */
+/* ---------------- 日期：用 yyyyMMdd 的整数表示 ---------------- */
 
-/** 当前年月 */
-private fun currentYm(): Int {
-    val c = Calendar.getInstance()
-    return c.get(Calendar.YEAR) * 12 + c.get(Calendar.MONTH)
-}
+/** 今天 */
+private fun todayDayKey(): Int = dayOf(System.currentTimeMillis())
 
-/** 某个时间戳落在哪一年哪一月 */
-private fun ymOf(ts: Long): Int {
+/** 某个时间戳落在哪一天，返回 20261122 这种形式 */
+private fun dayOf(ts: Long): Int {
     val c = Calendar.getInstance()
     c.timeInMillis = ts
-    return c.get(Calendar.YEAR) * 12 + c.get(Calendar.MONTH)
+    return c.get(Calendar.YEAR) * 10000 +
+        (c.get(Calendar.MONTH) + 1) * 100 +
+        c.get(Calendar.DAY_OF_MONTH)
 }
 
-/** 2026年11月 */
-private fun ymLabel(ym: Int): String = "${ym / 12}年${ym % 12 + 1}月"
+/**
+ * 日期加减天数。取当天中午 12 点作为基准，避开夏令时切换导致的边界偏移。
+ */
+private fun shiftDay(dayKey: Int, delta: Int): Int {
+    val c = Calendar.getInstance()
+    c.set(dayKey / 10000, (dayKey / 100) % 100 - 1, dayKey % 100, 12, 0, 0)
+    c.add(Calendar.DAY_OF_MONTH, delta)
+    return c.get(Calendar.YEAR) * 10000 +
+        (c.get(Calendar.MONTH) + 1) * 100 +
+        c.get(Calendar.DAY_OF_MONTH)
+}
+
+/** 11月22日 周六 */
+private fun dayLabel(dayKey: Int): String =
+    "${(dayKey / 100) % 100}月${dayKey % 100}日 ${weekdayLabel(dayKey)}"
+
+private fun weekdayLabel(dayKey: Int): String {
+    val c = Calendar.getInstance()
+    c.set(dayKey / 10000, (dayKey / 100) % 100 - 1, dayKey % 100, 12, 0, 0)
+    return when (c.get(Calendar.DAY_OF_WEEK)) {
+        Calendar.SUNDAY -> "周日"
+        Calendar.MONDAY -> "周一"
+        Calendar.TUESDAY -> "周二"
+        Calendar.WEDNESDAY -> "周三"
+        Calendar.THURSDAY -> "周四"
+        Calendar.FRIDAY -> "周五"
+        else -> "周六"
+    }
+}
+
+/**
+ * Material3 的 DatePicker 用「UTC 当天 0 点」的毫秒数表示日期，
+ * 所以这里必须用 UTC 日历转换，用本地时区会差一天。
+ */
+private fun dayKeyToUtcMillis(dayKey: Int): Long {
+    val c = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+    c.clear()
+    c.set(dayKey / 10000, (dayKey / 100) % 100 - 1, dayKey % 100)
+    return c.timeInMillis
+}
+
+private fun utcMillisToDayKey(ms: Long): Int {
+    val c = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+    c.timeInMillis = ms
+    return c.get(Calendar.YEAR) * 10000 +
+        (c.get(Calendar.MONTH) + 1) * 100 +
+        c.get(Calendar.DAY_OF_MONTH)
+}
 
 /* ---------------- 数据备份界面 ---------------- */
 
