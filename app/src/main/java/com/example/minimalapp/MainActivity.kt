@@ -1,8 +1,11 @@
 package com.example.minimalapp
 
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -36,6 +39,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -63,10 +67,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -121,6 +127,92 @@ private fun LedgerScreen(store: RecordStore) {
         store.saveMethods(newList)
     }
 
+    // ---------------- 数据备份 / 导入 ----------------
+
+    val context = LocalContext.current
+    val appVersion = remember {
+        runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull() ?: "unknown"
+    }
+    val snapshots = remember { SnapshotStore(context) }
+
+    var showDataSheet by remember { mutableStateOf(false) }
+    var showSnapshotSheet by remember { mutableStateOf(false) }
+    var pendingImport by remember { mutableStateOf<ParsedBackup?>(null) }
+
+    fun applyImport(parsed: ParsedBackup, merge: Boolean) {
+        // 先给当前数据留一份快照：导入搞坏了还有退路
+        snapshots.snapshotIfChanged(records, methods, appVersion)
+
+        val finalRecords: List<Record>
+        val addedCount: Int
+        if (merge) {
+            val (list, added) = mergeRecords(records, parsed.records)
+            finalRecords = list
+            addedCount = added
+        } else {
+            finalRecords = parsed.records.sortedByDescending { it.ts }
+            addedCount = parsed.records.size
+        }
+        // 备份里出现、本地没有的方式要补进列表，否则那些账会指向一个不存在的标签
+        val finalMethods = mergeMethods(methods, parsed.methods)
+
+        update(finalRecords)
+        updateMethods(finalMethods)
+        pendingImport = null
+
+        Toast.makeText(
+            context,
+            if (merge) {
+                "已合并：新增 $addedCount 条，跳过 ${parsed.records.size - addedCount} 条重复"
+            } else {
+                "已替换为 $addedCount 条记录"
+            },
+            Toast.LENGTH_LONG
+        ).show()
+    }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            val ok = runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(encodeBackup(records, methods, appVersion).toByteArray(Charsets.UTF_8))
+                } ?: error("无法写入目标文件")
+            }.isSuccess
+            Toast.makeText(
+                context,
+                if (ok) "备份已导出" else "导出失败，请换个位置重试",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val text = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            }.getOrNull()
+            if (text == null) {
+                Toast.makeText(context, "读不到这个文件", Toast.LENGTH_SHORT).show()
+            } else {
+                runCatching { decodeBackup(text) }
+                    .onSuccess { pendingImport = it }
+                    .onFailure {
+                        Toast.makeText(
+                            context,
+                            (it as? BackupException)?.message ?: "导入失败：${it.message}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+            }
+        }
+    }
+
     // 只显示选中月份的记录；records 或 selectedYm 变化时重算
     val monthRecords = remember(records, selectedYm) {
         records.filter { ymOf(it.ts) == selectedYm }
@@ -133,7 +225,8 @@ private fun LedgerScreen(store: RecordStore) {
                 monthRecords = monthRecords,
                 canGoNext = selectedYm < thisMonthYm,
                 onPrev = { selectedYm-- },
-                onNext = { if (selectedYm < thisMonthYm) selectedYm++ }
+                onNext = { if (selectedYm < thisMonthYm) selectedYm++ },
+                onMore = { showDataSheet = true }
             )
         },
         floatingActionButton = {
@@ -206,6 +299,92 @@ private fun LedgerScreen(store: RecordStore) {
             }
         )
     }
+
+    if (showDataSheet) {
+        DataSheet(
+            snapshotCount = snapshots.list().size,
+            onExport = {
+                showDataSheet = false
+                exportLauncher.launch(backupFileName())
+            },
+            onImport = {
+                showDataSheet = false
+                importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+            },
+            onRestoreSnapshot = {
+                showDataSheet = false
+                showSnapshotSheet = true
+            },
+            onDismiss = { showDataSheet = false }
+        )
+    }
+
+    if (showSnapshotSheet) {
+        val items = remember(showSnapshotSheet) {
+            snapshots.list().map { f ->
+                val parsed = runCatching { decodeBackup(f.readText()) }.getOrNull()
+                SnapshotItem(
+                    file = f,
+                    count = parsed?.records?.size ?: 0,
+                    modified = f.lastModified()
+                )
+            }
+        }
+        SnapshotSheet(
+            items = items,
+            onPick = { item ->
+                val parsed = runCatching { decodeBackup(item.file.readText()) }.getOrNull()
+                showSnapshotSheet = false
+                if (parsed == null) {
+                    Toast.makeText(context, "这份快照读不出来", Toast.LENGTH_SHORT).show()
+                } else {
+                    // 快照是「恢复」语义，直接整体替换
+                    applyImport(parsed, merge = false)
+                }
+            },
+            onDismiss = { showSnapshotSheet = false }
+        )
+    }
+
+    pendingImport?.let { parsed ->
+        AlertDialog(
+            onDismissRequest = { pendingImport = null },
+            title = { Text("导入备份") },
+            text = {
+                Column {
+                    Text("文件包含 ${parsed.records.size} 条记录、${parsed.methods.size} 种方式。")
+                    if (parsed.skipped > 0) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "其中 ${parsed.skipped} 条格式异常，会被忽略。",
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text("当前已有 ${records.size} 条记录。")
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "「合并」按 id 去重，两边都保留；「替换」会清空现有数据。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Row {
+                    TextButton(onClick = { applyImport(parsed, merge = false) }) {
+                        Text("替换", color = MaterialTheme.colorScheme.error)
+                    }
+                    TextButton(onClick = { applyImport(parsed, merge = true) }) {
+                        Text("合并")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImport = null }) { Text("取消") }
+            }
+        )
+    }
 }
 
 /**
@@ -220,7 +399,8 @@ private fun MonthHeader(
     monthRecords: List<Record>,
     canGoNext: Boolean,
     onPrev: () -> Unit,
-    onNext: () -> Unit
+    onNext: () -> Unit,
+    onMore: () -> Unit
 ) {
     var expandedType by remember { mutableStateOf<Int?>(null) }
 
@@ -294,8 +474,7 @@ private fun MonthHeader(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    .padding(start = 14.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 AmountToggle(
@@ -318,6 +497,16 @@ private fun MonthHeader(
                         expandedType = if (expandedType == TYPE_INCOME) null else TYPE_INCOME
                     }
                 )
+
+                Spacer(Modifier.weight(1f))
+
+                IconButton(onClick = onMore) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "数据备份",
+                        tint = MaterialTheme.colorScheme.outline
+                    )
+                }
             }
 
             AnimatedVisibility(visible = expandedType != null) {
@@ -832,3 +1021,159 @@ private fun ymOf(ts: Long): Int {
 
 /** 2026年11月 */
 private fun ymLabel(ym: Int): String = "${ym / 12}年${ym % 12 + 1}月"
+
+/* ---------------- 数据备份界面 ---------------- */
+
+/** 快照列表项 */
+private data class SnapshotItem(val file: File, val count: Int, val modified: Long)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DataSheet(
+    snapshotCount: Int,
+    onExport: () -> Unit,
+    onImport: () -> Unit,
+    onRestoreSnapshot: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        dragHandle = null
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(top = 20.dp, bottom = 28.dp)
+        ) {
+            Text("数据备份", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "备份是一个 JSON 文件，包含全部记录和付款方式，导回来不会变形。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Spacer(Modifier.height(12.dp))
+
+            DataRow(
+                title = "导出备份",
+                subtitle = "存成一个 JSON 文件，位置自己选"
+            ) { onExport() }
+
+            DataRow(
+                title = "导入备份",
+                subtitle = "从 JSON 恢复，默认合并，不覆盖现有记录"
+            ) { onImport() }
+
+            DataRow(
+                title = "恢复自动备份",
+                subtitle = if (snapshotCount > 0) {
+                    "导入前自动生成，当前保留 $snapshotCount 份"
+                } else {
+                    "还没有自动备份（首次导入时会生成）"
+                },
+                enabled = snapshotCount > 0
+            ) { onRestoreSnapshot() }
+        }
+    }
+}
+
+@Composable
+private fun DataRow(
+    title: String,
+    subtitle: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (enabled) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.outline
+                }
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SnapshotSheet(
+    items: List<SnapshotItem>,
+    onPick: (SnapshotItem) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val fmt = remember { SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        dragHandle = null
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(top = 20.dp, bottom = 28.dp)
+        ) {
+            Text("自动备份", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "每次导入前自动生成，最多保留 3 份，内容相同的不会重复存。选一份即整体恢复。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Spacer(Modifier.height(12.dp))
+
+            items.forEach { item ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onPick(item) }
+                        .padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = fmt.format(Date(item.modified)),
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            text = "${item.count} 条记录",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        text = "恢复",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+    }
+}
