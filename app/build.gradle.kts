@@ -12,8 +12,8 @@ android {
         applicationId = "com.example.minimalapp"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
 
     buildTypes {
@@ -33,6 +33,17 @@ android {
 
     buildFeatures {
         compose = true
+    }
+
+    // APK 输出文件名带版本号，例如 Ledger-1.1-debug.apk
+    // 说明：AGP 8 的公开 Variant API 不暴露 outputFileName，只能走旧 API 的 BaseVariantOutputImpl
+    applicationVariants.all {
+        val vName = this.versionName ?: "unversioned"
+        val bType = this.buildType.name
+        outputs.all {
+            (this as com.android.build.gradle.internal.api.BaseVariantOutputImpl).outputFileName =
+                "Ledger-$vName-$bType.apk"
+        }
     }
 }
 
