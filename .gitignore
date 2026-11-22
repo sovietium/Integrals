@@ -11,3 +11,7 @@ captures/
 # 构建产物归档：本地保留全部历史 APK，但不进 git
 # 原因：单个 APK 约 9MB，每次都提交会让仓库无限膨胀；源码才是需要版本控制的东西
 libs/
+
+# 签名密钥库与密码绝对不能进仓库：泄露等于别人可以冒充你的应用发版
+keystore/
+keystore.properties
