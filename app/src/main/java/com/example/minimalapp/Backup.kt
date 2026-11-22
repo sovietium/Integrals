@@ -9,7 +9,7 @@ import java.util.Date
 import java.util.Locale
 
 /** 备份文件的固定标识，导入时第一道校验 */
-const val BACKUP_FORMAT = "ledger-backup"
+const val BACKUP_FORMAT = "integrals-backup"
 
 /** 当前支持的结构版本；结构发生不兼容变化时才递增 */
 const val BACKUP_SCHEMA_VERSION = 1
@@ -150,9 +150,9 @@ fun mergeRecords(existing: List<Record>, incoming: List<Record>): Pair<List<Reco
 fun mergeMethods(existing: List<String>, incoming: List<String>): List<String> =
     (existing + incoming).distinct()
 
-/** 备份文件名：Ledger-backup-20261122-1236.json */
+/** 备份文件名：Integrals-backup-20261122-1236.json */
 fun backupFileName(now: Long = System.currentTimeMillis()): String =
-    "Ledger-backup-" + SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date(now)) + ".json"
+    "Integrals-backup-" + SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date(now)) + ".json"
 
 /**
  * 自动快照：每次导入前把当前数据存一份，防止导入把数据搞坏后无处可退。

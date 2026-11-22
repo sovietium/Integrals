@@ -8,8 +8,12 @@
         android:fillColor="#4C6FFF"
         android:pathData="M0,0h108v108h-108z" />
 
+    <!-- 积分号 ∫：一笔画成，上下两端各带一个弯钩 -->
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M54,28L78,80L30,80Z" />
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="8"
+        android:strokeLineCap="round"
+        android:pathData="M67,27C67,20 59,19 57,28L52,78C51,87 39,88 36,81" />
 
 </vector>

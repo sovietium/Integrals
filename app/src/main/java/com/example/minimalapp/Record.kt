@@ -49,7 +49,7 @@ data class Record(
 class RecordStore(context: Context) {
 
     private val prefs = context.applicationContext
-        .getSharedPreferences("ledger", Context.MODE_PRIVATE)
+        .getSharedPreferences("integrals", Context.MODE_PRIVATE)
 
     // ---------------- 账目 ----------------
 

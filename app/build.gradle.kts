@@ -12,8 +12,8 @@ android {
         applicationId = "com.example.minimalapp"
         minSdk = 24
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
     }
 
     buildTypes {
@@ -35,14 +35,14 @@ android {
         compose = true
     }
 
-    // APK 输出文件名带版本号，例如 Ledger-1.1-debug.apk
+    // APK 输出文件名带版本号，例如 Integrals-1.3-debug.apk
     // 说明：AGP 8 的公开 Variant API 不暴露 outputFileName，只能走旧 API 的 BaseVariantOutputImpl
     applicationVariants.all {
         val vName = this.versionName ?: "unversioned"
         val bType = this.buildType.name
         outputs.all {
             (this as com.android.build.gradle.internal.api.BaseVariantOutputImpl).outputFileName =
-                "Ledger-$vName-$bType.apk"
+                "Integrals-$vName-$bType.apk"
         }
     }
 }
@@ -61,13 +61,13 @@ dependencies {
 /**
  * 构建产物归档：每次 assemble 之后，把 APK 复制到项目根目录的 libs/。
  *
- * - 文件名本身带版本号（Ledger-1.2-debug.apk），所以旧版本不会被覆盖
+ * - 文件名本身带版本号（Integrals-1.3-debug.apk），所以旧版本不会被覆盖
  * - 只复制不删除，历史版本一直留着
  * - 目录结构打平，libs/ 下直接就是一堆 apk，不按 debug/release 分子目录
  */
 val archiveApk = tasks.register<Copy>("archiveApk") {
     from(layout.buildDirectory.dir("outputs/apk")) {
-        include("**/Ledger-*.apk")
+        include("**/Integrals-*.apk")
     }
     into(rootProject.layout.projectDirectory.dir("libs"))
     includeEmptyDirs = false
