@@ -57,3 +57,27 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     implementation("androidx.compose.ui:ui-tooling-preview")
 }
+
+/**
+ * 构建产物归档：每次 assemble 之后，把 APK 复制到项目根目录的 libs/。
+ *
+ * - 文件名本身带版本号（Ledger-1.2-debug.apk），所以旧版本不会被覆盖
+ * - 只复制不删除，历史版本一直留着
+ * - 目录结构打平，libs/ 下直接就是一堆 apk，不按 debug/release 分子目录
+ */
+val archiveApk = tasks.register<Copy>("archiveApk") {
+    from(layout.buildDirectory.dir("outputs/apk")) {
+        include("**/Ledger-*.apk")
+    }
+    into(rootProject.layout.projectDirectory.dir("libs"))
+    includeEmptyDirs = false
+    eachFile {
+        relativePath = org.gradle.api.file.RelativePath(true, name)
+    }
+}
+
+tasks.whenTaskAdded {
+    if (name == "assembleDebug" || name == "assembleRelease") {
+        finalizedBy(archiveApk)
+    }
+}

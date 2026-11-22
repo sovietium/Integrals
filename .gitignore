@@ -7,3 +7,7 @@ build/
 captures/
 .externalNativeBuild/
 .cxx/
+
+# 构建产物归档：本地保留全部历史 APK，但不进 git
+# 原因：单个 APK 约 9MB，每次都提交会让仓库无限膨胀；源码才是需要版本控制的东西
+libs/
