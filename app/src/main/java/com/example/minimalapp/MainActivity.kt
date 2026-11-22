@@ -3,6 +3,10 @@ package com.example.minimalapp
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,11 +19,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -27,6 +33,10 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -36,10 +46,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -49,6 +61,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -90,7 +103,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun LedgerScreen(store: RecordStore) {
     var records by remember { mutableStateOf(store.load()) }
+    var methods by remember { mutableStateOf(store.loadMethods()) }
     var showAddSheet by remember { mutableStateOf(false) }
+    var showManageSheet by remember { mutableStateOf(false) }
 
     // 当前查看的年月，用「年*12 + 月(0-11)」这一个整数表示，比较和加减都最省事
     var selectedYm by remember { mutableIntStateOf(currentYm()) }
@@ -101,23 +116,21 @@ private fun LedgerScreen(store: RecordStore) {
         store.save(newList)
     }
 
+    fun updateMethods(newList: List<String>) {
+        methods = newList
+        store.saveMethods(newList)
+    }
+
     // 只显示选中月份的记录；records 或 selectedYm 变化时重算
     val monthRecords = remember(records, selectedYm) {
         records.filter { ymOf(it.ts) == selectedYm }
-    }
-    val monthExpense = remember(monthRecords) {
-        monthRecords.filter { it.isExpense }.sumOf { it.cents }
-    }
-    val monthIncome = remember(monthRecords) {
-        monthRecords.filterNot { it.isExpense }.sumOf { it.cents }
     }
 
     Scaffold(
         topBar = {
             MonthHeader(
                 ym = selectedYm,
-                expense = monthExpense,
-                income = monthIncome,
+                monthRecords = monthRecords,
                 canGoNext = selectedYm < thisMonthYm,
                 onPrev = { selectedYm-- },
                 onNext = { if (selectedYm < thisMonthYm) selectedYm++ }
@@ -151,8 +164,10 @@ private fun LedgerScreen(store: RecordStore) {
 
     if (showAddSheet) {
         AddRecordSheet(
+            methods = methods,
+            onManageMethods = { showManageSheet = true },
             onDismiss = { showAddSheet = false },
-            onSave = { cents, type, category, note ->
+            onSave = { cents, type, category, note, payMethod ->
                 val now = System.currentTimeMillis()
                 val newRecord = Record(
                     id = now,
@@ -160,7 +175,8 @@ private fun LedgerScreen(store: RecordStore) {
                     type = type,
                     category = category,
                     note = note,
-                    ts = now
+                    ts = now,
+                    payMethod = payMethod
                 )
                 update((records + newRecord).sortedByDescending { it.ts })
                 // 翻在历史月份时记账，新记录其实落在当月，跳过去才能看见
@@ -169,21 +185,65 @@ private fun LedgerScreen(store: RecordStore) {
             }
         )
     }
+
+    if (showManageSheet) {
+        ManageMethodsSheet(
+            methods = methods,
+            usageCount = { name -> records.count { it.payMethod == name } },
+            onDismiss = { showManageSheet = false },
+            onAdd = { name -> if (name !in methods) updateMethods(methods + name) },
+            onRename = { old, new ->
+                if (new.isNotBlank() && new != old && new !in methods) {
+                    updateMethods(methods.map { if (it == old) new else it })
+                    // 同步历史记录里的方式名，否则旧账会指向一个不存在的方式
+                    update(records.map { if (it.payMethod == old) it.copy(payMethod = new) else it })
+                }
+            },
+            onDelete = { name ->
+                updateMethods(methods - name)
+                // 删掉方式后，原本指向它的记录退回「未指定」，不丢账
+                update(records.map { if (it.payMethod == name) it.copy(payMethod = "") else it })
+            }
+        )
+    }
 }
 
 /**
- * 顶部月份切换栏：箭头切换上下月 + 该月支出/收入合计。
- * 不用 TopAppBar 是因为它高度固定 64dp，塞不下两行内容。
+ * 顶部：月份切换 + 该月支出/收入合计 +（按需展开的）方式明细。
+ *
+ * 不用 TopAppBar 是因为它高度固定 64dp，塞不下多行内容。
+ * 展开状态放在本组件内部：切换月份时保留，重启 App 后回到收起。
  */
 @Composable
 private fun MonthHeader(
     ym: Int,
-    expense: Long,
-    income: Long,
+    monthRecords: List<Record>,
     canGoNext: Boolean,
     onPrev: () -> Unit,
     onNext: () -> Unit
 ) {
+    var expandedType by remember { mutableStateOf<Int?>(null) }
+
+    val expense = remember(monthRecords) {
+        monthRecords.filter { it.isExpense }.sumOf { it.cents }
+    }
+    val income = remember(monthRecords) {
+        monthRecords.filterNot { it.isExpense }.sumOf { it.cents }
+    }
+
+    // 该类是否有带方式的记录 —— 没有就不显示箭头，避免点了没内容的空入口
+    fun hasMethodOf(type: Int) = monthRecords.any { it.type == type && it.payMethod.isNotBlank() }
+
+    // 按方式汇总，金额降序，「未指定」始终排最后
+    fun breakdownOf(type: Int): List<Pair<String, Long>> =
+        monthRecords.filter { it.type == type }
+            .groupBy { it.payMethod }
+            .map { (m, list) -> m to list.sumOf { it.cents } }
+            .sortedWith(
+                compareBy<Pair<String, Long>> { it.first.isBlank() }
+                    .thenByDescending { it.second }
+            )
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -234,19 +294,96 @@ private fun MonthHeader(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    .padding(horizontal = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "支出 ${formatYuan(expense)}",
-                    style = MaterialTheme.typography.bodyMedium
+                AmountToggle(
+                    label = "支出",
+                    amount = expense,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    expandable = hasMethodOf(TYPE_EXPENSE),
+                    expanded = expandedType == TYPE_EXPENSE,
+                    onClick = {
+                        expandedType = if (expandedType == TYPE_EXPENSE) null else TYPE_EXPENSE
+                    }
                 )
-                Text(
-                    text = "收入 ${formatYuan(income)}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = INCOME_GREEN
+                AmountToggle(
+                    label = "收入",
+                    amount = income,
+                    color = INCOME_GREEN,
+                    expandable = hasMethodOf(TYPE_INCOME),
+                    expanded = expandedType == TYPE_INCOME,
+                    onClick = {
+                        expandedType = if (expandedType == TYPE_INCOME) null else TYPE_INCOME
+                    }
                 )
             }
+
+            AnimatedVisibility(visible = expandedType != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val list = expandedType?.let { breakdownOf(it) }.orEmpty()
+                    list.forEach { (method, amount) ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "${method.ifBlank { METHOD_UNSPECIFIED }} ${formatYuan(amount)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 顶栏里「支出 ¥x ▾」这种可展开的金额块；没有任何方式记录时不显示箭头且不可点 */
+@Composable
+private fun AmountToggle(
+    label: String,
+    amount: Long,
+    color: Color,
+    expandable: Boolean,
+    expanded: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(enabled = expandable, onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "$label ${formatYuan(amount)}",
+            style = MaterialTheme.typography.bodyMedium,
+            color = color
+        )
+        if (expandable) {
+            Spacer(Modifier.width(2.dp))
+            Icon(
+                imageVector = if (expanded) {
+                    Icons.Default.KeyboardArrowUp
+                } else {
+                    Icons.Default.KeyboardArrowDown
+                },
+                contentDescription = if (expanded) "收起明细" else "展开明细",
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.outline
+            )
         }
     }
 }
@@ -277,8 +414,12 @@ private fun RecordRow(record: Record, onDelete: () -> Unit) {
                 Spacer(Modifier.height(2.dp))
                 val subtitle = buildString {
                     append(TIME_FMT.format(Date(record.ts)))
+                    if (record.payMethod.isNotBlank()) {
+                        append(" · ")
+                        append(record.payMethod)
+                    }
                     if (record.note.isNotBlank()) {
-                        append("  ")
+                        append(" · ")
                         append(record.note)
                     }
                 }
@@ -313,20 +454,21 @@ private fun RecordRow(record: Record, onDelete: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun AddRecordSheet(
+    methods: List<String>,
+    onManageMethods: () -> Unit,
     onDismiss: () -> Unit,
-    onSave: (cents: Long, type: Int, category: String, note: String) -> Unit
+    onSave: (cents: Long, type: Int, category: String, note: String, payMethod: String) -> Unit
 ) {
     var type by remember { mutableIntStateOf(TYPE_EXPENSE) }
     var amount by remember { mutableStateOf("") }
     var category by remember { mutableStateOf(EXPENSE_CATEGORIES.first()) }
     var note by remember { mutableStateOf("") }
+    var payMethod by remember { mutableStateOf("") }
 
     val cents = parseYuanToCents(amount)
     val canSave = cents > 0
 
-    // skipPartiallyExpanded = true：跳过「半屏」这个中间态，一弹出就是完全展开，
-    // 金额/分类/备注/保存按钮一次全部露出，不用再手动往上拖。
-    // 拖拽手柄和滚动都保留：内容比屏幕高时（比如键盘弹出）仍可滚动。
+    // skipPartiallyExpanded = true：跳过「半屏」这个中间态，一弹出就是完全展开。
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
@@ -408,7 +550,58 @@ private fun AddRecordSheet(
                 }
             }
 
+            Spacer(Modifier.height(20.dp))
+
+            // 支出叫「付款方式」，收入叫「收入方式」，但两者共用同一组标签
+            Text(
+                text = if (type == TYPE_EXPENSE) "付款方式（可选）" else "收入方式（可选）",
+                style = MaterialTheme.typography.labelLarge
+            )
             Spacer(Modifier.height(8.dp))
+
+            if (methods.isEmpty()) {
+                OutlinedButton(
+                    onClick = onManageMethods,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("添加付款方式")
+                }
+            } else {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    methods.forEach { m ->
+                        FilterChip(
+                            selected = m == payMethod,
+                            onClick = { payMethod = if (payMethod == m) "" else m },
+                            label = {
+                                Text(
+                                    text = m,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        )
+                    }
+                    // 末尾的「＋」不是新记一笔，而是进入方式管理
+                    FilterChip(
+                        selected = false,
+                        onClick = onManageMethods,
+                        label = { Text("＋") }
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(20.dp))
 
             OutlinedTextField(
                 value = note,
@@ -421,7 +614,7 @@ private fun AddRecordSheet(
             Spacer(Modifier.height(24.dp))
 
             Button(
-                onClick = { onSave(cents, type, category, note.trim()) },
+                onClick = { onSave(cents, type, category, note.trim(), payMethod) },
                 enabled = canSave,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -430,6 +623,195 @@ private fun AddRecordSheet(
                 Text(if (canSave) "保存 ${formatYuan(cents)}" else "请输入金额")
             }
         }
+    }
+}
+
+/**
+ * 付款方式 / 收入方式的统一管理：新增、改名、删除。
+ * 改名和删除都会同步历史记录，避免旧账指向一个不存在的方式。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ManageMethodsSheet(
+    methods: List<String>,
+    usageCount: (String) -> Int,
+    onDismiss: () -> Unit,
+    onAdd: (String) -> Unit,
+    onRename: (old: String, new: String) -> Unit,
+    onDelete: (String) -> Unit
+) {
+    var newName by remember { mutableStateOf("") }
+    var renaming by remember { mutableStateOf<String?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var deleting by remember { mutableStateOf<String?>(null) }
+
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        dragHandle = null
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(top = 20.dp, bottom = 28.dp)
+        ) {
+            Text("管理付款方式", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "支出和收入共用这一组标签。不选也可以记账，记为「未指定」。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Spacer(Modifier.height(12.dp))
+
+            if (methods.isEmpty()) {
+                Text(
+                    text = "还没有任何方式，在下面输入一个名字开始。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                methods.forEach { m ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = m,
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            text = "${usageCount(m)} 笔",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.outline
+                        )
+                        IconButton(onClick = {
+                            renaming = m
+                            renameText = m
+                        }) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = "重命名",
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.outline
+                            )
+                        }
+                        IconButton(onClick = { deleting = m }) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = "删除",
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.outline
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { newName = it },
+                    label = { Text("新建方式") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(12.dp))
+                Button(
+                    onClick = {
+                        val n = newName.trim()
+                        if (n.isNotEmpty() && n !in methods) {
+                            onAdd(n)
+                            newName = ""
+                        }
+                    },
+                    enabled = newName.isNotBlank() && newName.trim() !in methods
+                ) {
+                    Text("添加")
+                }
+            }
+
+            Spacer(Modifier.height(28.dp))
+        }
+    }
+
+    // 重命名
+    renaming?.let { old ->
+        val trimmed = renameText.trim()
+        AlertDialog(
+            onDismissRequest = { renaming = null },
+            title = { Text("重命名") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = renameText,
+                        onValueChange = { renameText = it },
+                        singleLine = true,
+                        label = { Text("新名称") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "已记录的账目会一起改成新名字。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onRename(old, trimmed)
+                        renaming = null
+                    },
+                    enabled = trimmed.isNotEmpty() && trimmed != old && trimmed !in methods
+                ) {
+                    Text("确定")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renaming = null }) { Text("取消") }
+            }
+        )
+    }
+
+    // 删除确认：把「有多少笔在用」摆明，避免悄悄丢信息
+    deleting?.let { name ->
+        val n = usageCount(name)
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("删除「$name」") },
+            text = {
+                Text(
+                    if (n > 0) {
+                        "有 $n 笔记录在使用它，删除后这些记录会变为「未指定」，金额不受影响。"
+                    } else {
+                        "目前没有记录使用它，可以安全删除。"
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDelete(name)
+                    deleting = null
+                }) {
+                    Text("删除")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleting = null }) { Text("取消") }
+            }
+        )
     }
 }
 
