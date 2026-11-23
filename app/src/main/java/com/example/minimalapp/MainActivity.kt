@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -43,8 +44,6 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
@@ -55,11 +54,9 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -82,7 +79,6 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
-import java.util.TimeZone
 
 private val EXPENSE_CATEGORIES =
     listOf("餐饮", "交通", "购物", "居住", "娱乐", "医疗", "学习", "其他")
@@ -226,12 +222,22 @@ private fun LedgerScreen(store: RecordStore) {
     val dayRecords = remember(records, selectedDay) {
         records.filter { dayOf(it.ts) == selectedDay }
     }
+    // 选中日所在整月的记录，用于顶栏「本月」那行的汇总
+    val monthRecords = remember(records, selectedDay) {
+        val ym = selectedDay / 100
+        records.filter { monthOf(it.ts) == ym }
+    }
+    // 日历里要标出「有记账的日子」
+    val daysWithRecords = remember(records) {
+        records.mapTo(HashSet()) { dayOf(it.ts) }
+    }
 
     Scaffold(
         topBar = {
             DayHeader(
                 dayKey = selectedDay,
                 dayRecords = dayRecords,
+                monthRecords = monthRecords,
                 canGoNext = selectedDay < today,
                 onPrev = { selectedDay = shiftDay(selectedDay, -1) },
                 onNext = { if (selectedDay < today) selectedDay = shiftDay(selectedDay, 1) },
@@ -357,28 +363,16 @@ private fun LedgerScreen(store: RecordStore) {
     }
 
     if (showDatePicker) {
-        val pickerState = rememberDatePickerState(
-            initialSelectedDateMillis = dayKeyToUtcMillis(selectedDay),
-            // 未来的日子没有账可记，直接禁掉，避免翻到一片空白
-            selectableDates = object : SelectableDates {
-                override fun isSelectableDate(utcTimeMillis: Long): Boolean =
-                    utcTimeMillis <= dayKeyToUtcMillis(today)
-            }
-        )
-        DatePickerDialog(
-            onDismissRequest = { showDatePicker = false },
-            confirmButton = {
-                TextButton(onClick = {
-                    pickerState.selectedDateMillis?.let { selectedDay = utcMillisToDayKey(it) }
-                    showDatePicker = false
-                }) { Text("确定") }
+        CalendarSheet(
+            initialDay = selectedDay,
+            todayKey = today,
+            daysWithRecords = daysWithRecords,
+            onPick = {
+                selectedDay = it
+                showDatePicker = false
             },
-            dismissButton = {
-                TextButton(onClick = { showDatePicker = false }) { Text("取消") }
-            }
-        ) {
-            DatePicker(state = pickerState)
-        }
+            onDismiss = { showDatePicker = false }
+        )
     }
 
     // 删除要先确认：金额和备注都摆出来，防手滑
@@ -466,7 +460,7 @@ private fun LedgerScreen(store: RecordStore) {
 }
 
 /**
- * 顶部：日期导航 + 当天支出/收入合计 +（按需展开的）方式明细。
+ * 顶部：日期导航 + 当日三项（支出 / 收入 / 结余）+ 本月汇总（默认收起）+ 方式明细。
  *
  * 左右箭头切上一天/下一天，点中间的日期弹出日历，可跳到任意一天。
  * 不用 TopAppBar 是因为它高度固定 64dp，塞不下多行内容。
@@ -475,6 +469,7 @@ private fun LedgerScreen(store: RecordStore) {
 private fun DayHeader(
     dayKey: Int,
     dayRecords: List<Record>,
+    monthRecords: List<Record>,
     canGoNext: Boolean,
     onPrev: () -> Unit,
     onNext: () -> Unit,
@@ -482,12 +477,34 @@ private fun DayHeader(
     onMore: () -> Unit
 ) {
     var expandedType by remember { mutableStateOf<Int?>(null) }
+    var monthExpanded by remember { mutableStateOf(false) }
 
     val expense = remember(dayRecords) {
         dayRecords.filter { it.isExpense }.sumOf { it.cents }
     }
     val income = remember(dayRecords) {
         dayRecords.filterNot { it.isExpense }.sumOf { it.cents }
+    }
+    val net = income - expense
+
+    val monthExpense = remember(monthRecords) {
+        monthRecords.filter { it.isExpense }.sumOf { it.cents }
+    }
+    val monthIncome = remember(monthRecords) {
+        monthRecords.filterNot { it.isExpense }.sumOf { it.cents }
+    }
+    val monthNet = monthIncome - monthExpense
+
+    // 结余为正说明还有富余，用收入色；为负就是超支，保持常规色不加红，免得天天焦虑
+    val netColor = when {
+        net > 0L -> INCOME_GREEN
+        net < 0L -> MaterialTheme.colorScheme.onSurface
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val monthNetColor = when {
+        monthNet > 0L -> INCOME_GREEN
+        monthNet < 0L -> MaterialTheme.colorScheme.onSurface
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
     // 该类是否有带方式的记录 —— 没有就不显示箭头，避免点了没内容的空入口
@@ -566,10 +583,11 @@ private fun DayHeader(
                 }
             }
 
+            // 当日三项：支出 / 收入 / 结余
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 14.dp, end = 4.dp),
+                    .padding(start = 10.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 AmountToggle(
@@ -582,6 +600,7 @@ private fun DayHeader(
                         expandedType = if (expandedType == TYPE_EXPENSE) null else TYPE_EXPENSE
                     }
                 )
+                Spacer(Modifier.width(6.dp))
                 AmountToggle(
                     label = "收入",
                     amount = income,
@@ -592,6 +611,45 @@ private fun DayHeader(
                         expandedType = if (expandedType == TYPE_INCOME) null else TYPE_INCOME
                     }
                 )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "结余 ${formatSigned(net)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = netColor
+                )
+            }
+
+            // 本月汇总：默认只露一个很矮的小标签，点它才展开三项
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { monthExpanded = !monthExpanded }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "本月 ${formatSigned(monthNet)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.width(2.dp))
+                    Icon(
+                        imageVector = if (monthExpanded) {
+                            Icons.Default.KeyboardArrowUp
+                        } else {
+                            Icons.Default.KeyboardArrowDown
+                        },
+                        contentDescription = if (monthExpanded) "收起本月" else "展开本月",
+                        modifier = Modifier.size(14.dp),
+                        tint = MaterialTheme.colorScheme.outline
+                    )
+                }
 
                 Spacer(Modifier.weight(1f))
 
@@ -600,6 +658,32 @@ private fun DayHeader(
                         imageVector = Icons.Default.MoreVert,
                         contentDescription = "数据备份",
                         tint = MaterialTheme.colorScheme.outline
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = monthExpanded) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "支出 ${formatYuan(monthExpense)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "收入 ${formatYuan(monthIncome)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "结余 ${formatSigned(monthNet)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = monthNetColor
                     )
                 }
             }
@@ -1122,6 +1206,10 @@ private fun ManageMethodsSheet(
 
 /* ---------------- 日期：用 yyyyMMdd 的整数表示 ---------------- */
 
+/** 结余这类金额：正数显式带 +，负数沿用 formatYuan 自带的 - */
+private fun formatSigned(cents: Long): String =
+    if (cents > 0L) "+" + formatYuan(cents) else formatYuan(cents)
+
 /** 今天 */
 private fun todayDayKey(): Int = dayOf(System.currentTimeMillis())
 
@@ -1132,6 +1220,13 @@ private fun dayOf(ts: Long): Int {
     return c.get(Calendar.YEAR) * 10000 +
         (c.get(Calendar.MONTH) + 1) * 100 +
         c.get(Calendar.DAY_OF_MONTH)
+}
+
+/** 某个时间戳落在哪一月，返回 202611 这种形式 */
+private fun monthOf(ts: Long): Int {
+    val c = Calendar.getInstance()
+    c.timeInMillis = ts
+    return c.get(Calendar.YEAR) * 100 + (c.get(Calendar.MONTH) + 1)
 }
 
 /**
@@ -1164,23 +1259,196 @@ private fun weekdayLabel(dayKey: Int): String {
     }
 }
 
-/**
- * Material3 的 DatePicker 用「UTC 当天 0 点」的毫秒数表示日期，
- * 所以这里必须用 UTC 日历转换，用本地时区会差一天。
- */
-private fun dayKeyToUtcMillis(dayKey: Int): Long {
-    val c = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
-    c.clear()
-    c.set(dayKey / 10000, (dayKey / 100) % 100 - 1, dayKey % 100)
-    return c.timeInMillis
+/** 月份加减，ym 形如 202611 */
+private fun shiftMonth(ym: Int, delta: Int): Int {
+    val c = Calendar.getInstance()
+    c.set(ym / 100, ym % 100 - 1, 1, 12, 0, 0)
+    c.add(Calendar.MONTH, delta)
+    return c.get(Calendar.YEAR) * 100 + (c.get(Calendar.MONTH) + 1)
 }
 
-private fun utcMillisToDayKey(ms: Long): Int {
-    val c = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
-    c.timeInMillis = ms
-    return c.get(Calendar.YEAR) * 10000 +
-        (c.get(Calendar.MONTH) + 1) * 100 +
-        c.get(Calendar.DAY_OF_MONTH)
+/** 生成一个月的日历格子：null 表示空位，末尾补到整周 */
+private fun monthCells(ym: Int): List<Int?> {
+    val year = ym / 100
+    val month = ym % 100
+    val c = Calendar.getInstance()
+    c.set(year, month - 1, 1, 12, 0, 0)
+    val leading = c.get(Calendar.DAY_OF_WEEK) - 1   // Calendar 里周日 = 1，转成从 0 开始
+    val days = c.getActualMaximum(Calendar.DAY_OF_MONTH)
+    return buildList {
+        repeat(leading) { add(null) }
+        for (d in 1..days) add(year * 10000 + month * 100 + d)
+        while (size % 7 != 0) add(null)
+    }
+}
+
+/* ---------------- 日历选择 ---------------- */
+
+/**
+ * 自定义月历弹窗。
+ *
+ * 为什么不用 Material3 的 DatePicker：它的日期格子完全不开放定制（没有 dayContent 之类的入口），
+ * 没法把「有记账的日子」标出来，而快速找到哪天有账正是这里最需要的。
+ * 自己画一个 7 列的网格反而更简单，还能随意加标记。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CalendarSheet(
+    initialDay: Int,
+    todayKey: Int,
+    daysWithRecords: Set<Int>,
+    onPick: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var shownMonth by remember { mutableIntStateOf(initialDay / 100) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val todayMonth = todayKey / 100
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        dragHandle = null
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp)
+                .padding(top = 16.dp, bottom = 28.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { shownMonth = shiftMonth(shownMonth, -1) }) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                        contentDescription = "上一月"
+                    )
+                }
+                Text(
+                    text = "${shownMonth / 100}年${shownMonth % 100}月",
+                    modifier = Modifier.weight(1f),
+                    textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                IconButton(
+                    onClick = { shownMonth = shiftMonth(shownMonth, 1) },
+                    enabled = shownMonth < todayMonth
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = "下一月",
+                        tint = if (shownMonth < todayMonth) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        }
+                    )
+                }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth()) {
+                listOf("日", "一", "二", "三", "四", "五", "六").forEach { w ->
+                    Text(
+                        text = w,
+                        modifier = Modifier.weight(1f),
+                        textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+
+            monthCells(shownMonth).chunked(7).forEach { week ->
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    week.forEach { key ->
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(vertical = 2.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (key != null) {
+                                CalendarDayCell(
+                                    dayKey = key,
+                                    selected = key == initialDay,
+                                    isToday = key == todayKey,
+                                    hasRecord = key in daysWithRecords,
+                                    enabled = key <= todayKey,
+                                    onClick = { onPick(key) }
+                                )
+                            } else {
+                                Spacer(Modifier.size(42.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "数字下方的圆点表示那天有记录",
+                modifier = Modifier.padding(start = 6.dp),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+/**
+ * 日历里的一天：选中实心圆、今天用主色加粗、有记录带圆点、未来置灰。
+ */
+@Composable
+private fun CalendarDayCell(
+    dayKey: Int,
+    selected: Boolean,
+    isToday: Boolean,
+    hasRecord: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val background = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
+    val textColor = when {
+        selected -> MaterialTheme.colorScheme.onPrimary
+        !enabled -> MaterialTheme.colorScheme.outlineVariant
+        isToday -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val dotColor = when {
+        selected -> MaterialTheme.colorScheme.onPrimary
+        !enabled -> MaterialTheme.colorScheme.outlineVariant
+        else -> MaterialTheme.colorScheme.primary
+    }
+
+    Column(
+        modifier = Modifier
+            .size(42.dp)
+            .clip(CircleShape)
+            .background(background)
+            .clickable(enabled = enabled, onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(
+            text = "${dayKey % 100}",
+            style = MaterialTheme.typography.bodyMedium,
+            color = textColor,
+            fontWeight = if (isToday || selected) FontWeight.SemiBold else FontWeight.Normal
+        )
+        Spacer(Modifier.height(2.dp))
+        if (hasRecord) {
+            Box(
+                modifier = Modifier
+                    .size(4.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+        } else {
+            // 占位：没有圆点也留出同样高度，数字基线才不会跳
+            Spacer(Modifier.size(4.dp))
+        }
+    }
 }
 
 /* ---------------- 数据备份界面 ---------------- */
