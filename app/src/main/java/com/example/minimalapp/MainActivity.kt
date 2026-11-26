@@ -78,6 +78,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -121,6 +123,10 @@ private fun LedgerScreen(store: RecordStore) {
     var showManageSheet by remember { mutableStateOf(false) }
     // 非 null 表示这次弹层是「修改已有记录」，null 表示「新增」
     var editingRecord by remember { mutableStateOf<Record?>(null) }
+
+    // 预算：配置单独存，首页只负责展示当前查看周期的余额
+    var budgetConfig by remember { mutableStateOf(store.loadBudget()) }
+    var showBudget by remember { mutableStateOf(false) }
 
     // 当前查看的日期，编码为 yyyyMMdd 整数（如 20261122），比较和排序都直接
     var selectedDay by remember { mutableIntStateOf(todayDayKey()) }
@@ -238,12 +244,27 @@ private fun LedgerScreen(store: RecordStore) {
         records.mapTo(HashSet()) { dayOf(it.ts) }
     }
 
+    // 当前查看日所在周期的预算：(额度, 剩余)。没设预算时为 null，不能当成 0
+    val budgetInfo = remember(budgetConfig, records, selectedDay) {
+        val range = periodRangeOf(selectedDay, budgetConfig)
+        val amount = budgetAmountOf(range.first.toString(), budgetConfig)
+        if (amount == null) {
+            null
+        } else {
+            val spent = records
+                .filter { it.isExpense && dayOf(it.ts) in range.first..range.second }
+                .sumOf { it.cents }
+            amount to (amount - spent)
+        }
+    }
+
     Scaffold(
         topBar = {
             DayHeader(
                 dayKey = selectedDay,
                 dayRecords = dayRecords,
                 monthRecords = monthRecords,
+                budgetInfo = budgetInfo,
                 canGoNext = selectedDay < today,
                 onPrev = { selectedDay = shiftDay(selectedDay, -1) },
                 onNext = { if (selectedDay < today) selectedDay = shiftDay(selectedDay, 1) },
@@ -362,6 +383,10 @@ private fun LedgerScreen(store: RecordStore) {
     if (showDataSheet) {
         DataSheet(
             snapshotCount = snapshots.list().size,
+            onOpenBudget = {
+                showDataSheet = false
+                showBudget = true
+            },
             onExport = {
                 showDataSheet = false
                 exportLauncher.launch(backupFileName())
@@ -500,19 +525,44 @@ private fun LedgerScreen(store: RecordStore) {
             }
         )
     }
+
+    // 预算页用全屏 Dialog：这样底下的首页状态（选中的日期、滚动位置）不会被销毁
+    if (showBudget) {
+        Dialog(
+            onDismissRequest = { showBudget = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            BudgetScreen(
+                config = budgetConfig,
+                records = records,
+                viewDay = selectedDay,
+                onConfigChange = {
+                    budgetConfig = it
+                    store.saveBudget(it)
+                },
+                onDismiss = { showBudget = false }
+            )
+        }
+    }
 }
 
 /**
- * 顶部：日期导航 + 当日三项（支出 / 收入 / 结余）+ 本月汇总（默认收起）+ 方式明细。
+ * 顶部：日期导航 + 当日三项（支出 / 收入 / 结余）+ 方式明细。
+ *
+ * 月度收支已从顶栏移走（新位置待定），但 monthRecords 的传递链路原样保留，
+ * 以后定了地方直接接上即可，不用再改上游。
  *
  * 左右箭头切上一天/下一天，点中间的日期弹出日历，可跳到任意一天。
  * 不用 TopAppBar 是因为它高度固定 64dp，塞不下多行内容。
  */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 private fun DayHeader(
     dayKey: Int,
     dayRecords: List<Record>,
     monthRecords: List<Record>,
+    /** (预算额度, 剩余)；null 表示这个周期没设预算 */
+    budgetInfo: Pair<Long, Long>?,
     canGoNext: Boolean,
     onPrev: () -> Unit,
     onNext: () -> Unit,
@@ -520,7 +570,6 @@ private fun DayHeader(
     onMore: () -> Unit
 ) {
     var expandedType by remember { mutableStateOf<Int?>(null) }
-    var monthExpanded by remember { mutableStateOf(false) }
 
     val expense = remember(dayRecords) {
         dayRecords.filter { it.isExpense }.sumOf { it.cents }
@@ -531,23 +580,10 @@ private fun DayHeader(
     }
     val net = income - expense
 
-    val monthExpense = remember(monthRecords) {
-        monthRecords.filter { it.isExpense }.sumOf { it.cents }
-    }
-    val monthIncome = remember(monthRecords) {
-        monthRecords.filter { it.isIncome }.sumOf { it.cents }
-    }
-    val monthNet = monthIncome - monthExpense
-
     // 结余为正说明还有富余，用收入色；为负就是超支，保持常规色不加红，免得天天焦虑
     val netColor = when {
         net > 0L -> INCOME_GREEN
         net < 0L -> MaterialTheme.colorScheme.onSurface
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    val monthNetColor = when {
-        monthNet > 0L -> INCOME_GREEN
-        monthNet < 0L -> MaterialTheme.colorScheme.onSurface
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
@@ -691,35 +727,28 @@ private fun DayHeader(
                 }
             }
 
-            // 本月汇总：默认只露一个很矮的小标签，点它才展开三项
+            // 预算剩余：预算只管支出，与收入无关；月度收支已移走，位置待定
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 10.dp, end = 4.dp),
+                    .padding(start = 16.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { monthExpanded = !monthExpanded }
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                budgetInfo?.let { (_, remaining) ->
+                    val over = remaining < 0L
                     Text(
-                        text = "本月 ${formatSigned(monthNet)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.width(2.dp))
-                    Icon(
-                        imageVector = if (monthExpanded) {
-                            Icons.Default.KeyboardArrowUp
+                        text = if (over) {
+                            "预算超 ${formatYuan(-remaining)}"
                         } else {
-                            Icons.Default.KeyboardArrowDown
+                            "预算剩 ${formatYuan(remaining)}"
                         },
-                        contentDescription = if (monthExpanded) "收起本月" else "展开本月",
-                        modifier = Modifier.size(14.dp),
-                        tint = MaterialTheme.colorScheme.outline
+                        style = MaterialTheme.typography.labelMedium,
+                        // 超支是硬指标，用红色，但字重保持常规
+                        color = if (over) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                     )
                 }
 
@@ -730,32 +759,6 @@ private fun DayHeader(
                         imageVector = Icons.Default.MoreVert,
                         contentDescription = "数据备份",
                         tint = MaterialTheme.colorScheme.outline
-                    )
-                }
-            }
-
-            AnimatedVisibility(visible = monthExpanded) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
-                        .padding(bottom = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        text = "支出 ${formatYuan(monthExpense)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "收入 ${formatYuan(monthIncome)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "结余 ${formatSigned(monthNet)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = monthNetColor
                     )
                 }
             }
@@ -1360,7 +1363,7 @@ private fun formatSigned(cents: Long): String =
     if (cents > 0L) "+" + formatYuan(cents) else formatYuan(cents)
 
 /** 分 -> 输入框里的元字符串，去掉无意义的尾零（1500 -> "15"，1550 -> "15.5"） */
-private fun centsToInput(cents: Long): String {
+internal fun centsToInput(cents: Long): String {
     val yuan = cents / 100
     val frac = (cents % 100).toInt()
     return when {
@@ -1371,10 +1374,10 @@ private fun centsToInput(cents: Long): String {
 }
 
 /** 今天 */
-private fun todayDayKey(): Int = dayOf(System.currentTimeMillis())
+internal fun todayDayKey(): Int = dayOf(System.currentTimeMillis())
 
 /** 某个时间戳落在哪一天，返回 20261122 这种形式 */
-private fun dayOf(ts: Long): Int {
+internal fun dayOf(ts: Long): Int {
     val c = Calendar.getInstance()
     c.timeInMillis = ts
     return c.get(Calendar.YEAR) * 10000 +
@@ -1695,6 +1698,7 @@ private data class SnapshotItem(val file: File, val count: Int, val modified: Lo
 @Composable
 private fun DataSheet(
     snapshotCount: Int,
+    onOpenBudget: () -> Unit,
     onExport: () -> Unit,
     onImport: () -> Unit,
     onRestoreSnapshot: () -> Unit,
@@ -1722,6 +1726,11 @@ private fun DataSheet(
             )
 
             Spacer(Modifier.height(12.dp))
+
+            DataRow(
+                title = "预算",
+                subtitle = "设置周期与额度，首页显示本周期剩余"
+            ) { onOpenBudget() }
 
             DataRow(
                 title = "导出备份",

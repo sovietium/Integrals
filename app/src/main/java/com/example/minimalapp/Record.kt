@@ -126,9 +126,48 @@ class RecordStore(context: Context) {
         prefs.edit().putString(KEY_METHODS, arr.toString()).apply()
     }
 
+    // ---------------- 预算 ----------------
+
+    fun loadBudget(): BudgetConfig {
+        val raw = prefs.getString(KEY_BUDGET, null) ?: return BudgetConfig()
+        return runCatching {
+            val o = JSONObject(raw)
+            val planObj = o.optJSONObject("plan")
+            val plan = LinkedHashMap<String, Long>()
+            if (planObj != null) {
+                planObj.keys().forEach { k ->
+                    val v = planObj.optLong(k, -1L)
+                    if (v > 0L) plan[k] = v
+                }
+            }
+            BudgetConfig(
+                enabled = o.optBoolean("enabled", false),
+                periodType = o.optInt("periodType", PERIOD_MONTH),
+                weekStart = o.optInt("weekStart", java.util.Calendar.MONDAY),
+                mode = o.optInt("mode", BUDGET_MANUAL),
+                fixedAmountCents = o.optLong("fixedAmountCents", 0L),
+                plan = plan
+            )
+        }.getOrDefault(BudgetConfig())
+    }
+
+    fun saveBudget(config: BudgetConfig) {
+        val planObj = JSONObject()
+        config.plan.forEach { (k, v) -> planObj.put(k, v) }
+        val o = JSONObject()
+            .put("enabled", config.enabled)
+            .put("periodType", config.periodType)
+            .put("weekStart", config.weekStart)
+            .put("mode", config.mode)
+            .put("fixedAmountCents", config.fixedAmountCents)
+            .put("plan", planObj)
+        prefs.edit().putString(KEY_BUDGET, o.toString()).apply()
+    }
+
     private companion object {
         const val KEY_RECORDS = "records"
         const val KEY_METHODS = "payMethods"
+        const val KEY_BUDGET = "budget"
     }
 }
 
