@@ -7,8 +7,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -68,7 +70,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -115,6 +119,8 @@ private fun LedgerScreen(store: RecordStore) {
     var methods by remember { mutableStateOf(store.loadMethods()) }
     var showAddSheet by remember { mutableStateOf(false) }
     var showManageSheet by remember { mutableStateOf(false) }
+    // 非 null 表示这次弹层是「修改已有记录」，null 表示「新增」
+    var editingRecord by remember { mutableStateOf<Record?>(null) }
 
     // 当前查看的日期，编码为 yyyyMMdd 整数（如 20261122），比较和排序都直接
     var selectedDay by remember { mutableIntStateOf(todayDayKey()) }
@@ -177,7 +183,7 @@ private fun LedgerScreen(store: RecordStore) {
             Toast.LENGTH_LONG
         ).show()
     }
-
+    
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
@@ -264,7 +270,11 @@ private fun LedgerScreen(store: RecordStore) {
                 items(dayRecords, key = { it.id }) { record ->
                     RecordRow(
                         record = record,
-                        onDelete = { deletingRecord = record }
+                        onDelete = { deletingRecord = record },
+                        onLongPress = {
+                            editingRecord = record
+                            showAddSheet = true
+                        }
                     )
                 }
             }
@@ -273,24 +283,55 @@ private fun LedgerScreen(store: RecordStore) {
 
     if (showAddSheet) {
         AddRecordSheet(
+            initial = editingRecord,
+            defaultDay = selectedDay,
+            todayKey = today,
             methods = methods,
+            daysWithRecords = daysWithRecords,
             onManageMethods = { showManageSheet = true },
-            onDismiss = { showAddSheet = false },
-            onSave = { cents, type, category, note, payMethod ->
-                val now = System.currentTimeMillis()
-                val newRecord = Record(
-                    id = now,
-                    cents = cents,
-                    type = type,
-                    category = category,
-                    note = note,
-                    ts = now,
-                    payMethod = payMethod
-                )
-                update((records + newRecord).sortedByDescending { it.ts })
-                // 翻在别的日期时记账，新记录其实落在今天，跳过去才能看见
-                selectedDay = dayOf(now)
+            onDismiss = {
                 showAddSheet = false
+                editingRecord = null
+            },
+            onSave = { cents, type, category, note, payMethod, day ->
+                val editing = editingRecord
+                if (editing != null) {
+                    // 修改：按 id 替换，时分沿用原记录，只有日期可能变
+                    val newTs = combineDayWithTime(day, editing.ts)
+                    update(
+                        records.map {
+                            if (it.id == editing.id) {
+                                it.copy(
+                                    cents = cents,
+                                    type = type,
+                                    category = category,
+                                    note = note,
+                                    payMethod = payMethod,
+                                    ts = newTs
+                                )
+                            } else {
+                                it
+                            }
+                        }.sortedByDescending { it.ts }
+                    )
+                } else {
+                    // 新增：记在弹层里选定的那一天，时分取现在
+                    val ts = combineDayWithTime(day, System.currentTimeMillis())
+                    val newRecord = Record(
+                        id = newRecordId(),
+                        cents = cents,
+                        type = type,
+                        category = category,
+                        note = note,
+                        ts = ts,
+                        payMethod = payMethod
+                    )
+                    update((records + newRecord).sortedByDescending { it.ts })
+                }
+                // 记完/改完停在目标日期上，用户能立刻看到这条
+                selectedDay = day
+                showAddSheet = false
+                editingRecord = null
             }
         )
     }
@@ -777,9 +818,24 @@ private fun EmptyState(dayKey: Int, modifier: Modifier = Modifier) {
  * 顶部已经显示当前日期，所以这里不再重复日期，只留时分 —— 这一改能省出
  * 好几个字符的宽度，方式名才不会被挤掉。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun RecordRow(record: Record, onDelete: () -> Unit) {
-    Card(modifier = Modifier.fillMaxWidth()) {
+private fun RecordRow(record: Record, onDelete: () -> Unit, onLongPress: () -> Unit) {
+    val haptic = LocalHapticFeedback.current
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                // 点击暂无行为，长按进入编辑（onClick 这个重载要求非空）
+                onClick = { },
+                onLongClick = {
+                    // 长按是隐藏交互，没有震动反馈用户会怀疑按没按到
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongPress()
+                }
+            )
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -843,19 +899,26 @@ private fun RecordRow(record: Record, onDelete: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun AddRecordSheet(
+    initial: Record?,
+    defaultDay: Int,
+    todayKey: Int,
     methods: List<String>,
+    daysWithRecords: Set<Int>,
     onManageMethods: () -> Unit,
     onDismiss: () -> Unit,
-    onSave: (cents: Long, type: Int, category: String, note: String, payMethod: String) -> Unit
+    onSave: (cents: Long, type: Int, category: String, note: String, payMethod: String, day: Int) -> Unit
 ) {
-    var type by remember { mutableIntStateOf(TYPE_EXPENSE) }
-    var amount by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf(EXPENSE_CATEGORIES.first()) }
-    var note by remember { mutableStateOf("") }
-    var payMethod by remember { mutableStateOf("") }
+    var type by remember { mutableIntStateOf(initial?.type ?: TYPE_EXPENSE) }
+    var amount by remember { mutableStateOf(initial?.let { centsToInput(it.cents) } ?: "") }
+    var category by remember { mutableStateOf(initial?.category ?: EXPENSE_CATEGORIES.first()) }
+    var note by remember { mutableStateOf(initial?.note ?: "") }
+    var payMethod by remember { mutableStateOf(initial?.payMethod ?: "") }
+    var day by remember { mutableIntStateOf(initial?.let { dayOf(it.ts) } ?: defaultDay) }
+    var showCalendar by remember { mutableStateOf(false) }
 
     val cents = parseYuanToCents(amount)
     val canSave = cents > 0
+    val isEditing = initial != null
 
     // skipPartiallyExpanded = true：跳过「半屏」这个中间态，一弹出就是完全展开。
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -874,6 +937,14 @@ private fun AddRecordSheet(
                 // 顶部 20dp 是补上拖拽手柄删掉后留下的空白，避免收支按钮贴住弹窗圆角
                 .padding(top = 20.dp, bottom = 28.dp)
         ) {
+            Text(
+                text = if (isEditing) "修改记录" else "记一笔",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+
+            Spacer(Modifier.height(12.dp))
+
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
                     selected = type == TYPE_EXPENSE,
@@ -893,7 +964,31 @@ private fun AddRecordSheet(
                 )
             }
 
-            Spacer(Modifier.height(16.dp))
+            // 日期：新增时默认取当前查看的那天，修改时取原记录那天；点开可改
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { showCalendar = true }
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("日期", style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = if (day == todayKey) "今天 · ${dayLabel(day)}" else dayLabel(day),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = "选择日期",
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.outline
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
 
             OutlinedTextField(
                 value = amount,
@@ -1003,15 +1098,34 @@ private fun AddRecordSheet(
             Spacer(Modifier.height(24.dp))
 
             Button(
-                onClick = { onSave(cents, type, category, note.trim(), payMethod) },
+                onClick = { onSave(cents, type, category, note.trim(), payMethod, day) },
                 enabled = canSave,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)
             ) {
-                Text(if (canSave) "保存 ${formatYuan(cents)}" else "请输入金额")
+                Text(
+                    when {
+                        !canSave -> "请输入金额"
+                        isEditing -> "保存修改 ${formatYuan(cents)}"
+                        else -> "保存 ${formatYuan(cents)}"
+                    }
+                )
             }
         }
+    }
+
+    if (showCalendar) {
+        CalendarSheet(
+            initialDay = day,
+            todayKey = todayKey,
+            daysWithRecords = daysWithRecords,
+            onPick = {
+                day = it
+                showCalendar = false
+            },
+            onDismiss = { showCalendar = false }
+        )
     }
 }
 
@@ -1210,6 +1324,17 @@ private fun ManageMethodsSheet(
 private fun formatSigned(cents: Long): String =
     if (cents > 0L) "+" + formatYuan(cents) else formatYuan(cents)
 
+/** 分 -> 输入框里的元字符串，去掉无意义的尾零（1500 -> "15"，1550 -> "15.5"） */
+private fun centsToInput(cents: Long): String {
+    val yuan = cents / 100
+    val frac = (cents % 100).toInt()
+    return when {
+        frac == 0 -> "$yuan"
+        frac % 10 == 0 -> "$yuan.${frac / 10}"
+        else -> "%d.%02d".format(yuan, frac)
+    }
+}
+
 /** 今天 */
 private fun todayDayKey(): Int = dayOf(System.currentTimeMillis())
 
@@ -1228,6 +1353,33 @@ private fun monthOf(ts: Long): Int {
     c.timeInMillis = ts
     return c.get(Calendar.YEAR) * 100 + (c.get(Calendar.MONTH) + 1)
 }
+
+/**
+ * 把「某一天」和「某个时刻」拼成一个时间戳：日期取 dayKey，时分秒取 sourceTs。
+ * 补记历史账时这样处理，同一天内依然能按时间正确排序。
+ */
+private fun combineDayWithTime(dayKey: Int, sourceTs: Long): Long {
+    val src = Calendar.getInstance()
+    src.timeInMillis = sourceTs
+    val c = Calendar.getInstance()
+    c.set(
+        dayKey / 10000,
+        (dayKey / 100) % 100 - 1,
+        dayKey % 100,
+        src.get(Calendar.HOUR_OF_DAY),
+        src.get(Calendar.MINUTE),
+        src.get(Calendar.SECOND)
+    )
+    c.set(Calendar.MILLISECOND, src.get(Calendar.MILLISECOND))
+    return c.timeInMillis
+}
+
+/**
+ * 新记录的 id。用「毫秒 × 1000 + 三位随机」而不是裸时间戳，
+ * 避免补记时连续保存撞上同一毫秒，导致两条记录 id 相同而互相干扰。
+ */
+private fun newRecordId(): Long =
+    System.currentTimeMillis() * 1000 + (0..999).random()
 
 /**
  * 日期加减天数。取当天中午 12 点作为基准，避开夏令时切换导致的边界偏移。
