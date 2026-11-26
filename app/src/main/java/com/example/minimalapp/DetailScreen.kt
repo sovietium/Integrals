@@ -390,7 +390,3 @@ private fun shiftMonthKey(monthKey: Int, delta: Int): Int {
     c.add(Calendar.MONTH, delta)
     return c.get(Calendar.YEAR) * 100 + (c.get(Calendar.MONTH) + 1)
 }
-
-/** 11月1日 */
-private fun shortDayLabel(dayKey: Int): String =
-    "${(dayKey / 100) % 100}月${dayKey % 100}日"

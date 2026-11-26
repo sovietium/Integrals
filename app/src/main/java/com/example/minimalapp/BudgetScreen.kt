@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,6 +21,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -49,6 +52,7 @@ import java.util.Calendar
  * 预算只约束支出，和收入没有任何关系——收入再多也不会放宽额度。
  * 转账不计入消耗，因为它不是消费。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BudgetScreen(
     config: BudgetConfig,
@@ -67,11 +71,16 @@ fun BudgetScreen(
 
     var editingPeriod by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var editingText by remember { mutableStateOf("") }
+    var pickingAnchor by remember { mutableStateOf(false) }
 
     // 周期基础一改（类型或周起点），已填的一切立即作废
     fun apply(newConfig: BudgetConfig) {
+        // 周期基础（类型、周起点、自定义长度/锚点）任一变化，已填的一切立即作废
         val periodChanged = newConfig.periodType != config.periodType ||
-            (newConfig.periodType == PERIOD_WEEK && newConfig.weekStart != config.weekStart)
+            (newConfig.periodType == PERIOD_WEEK && newConfig.weekStart != config.weekStart) ||
+            (newConfig.periodType == PERIOD_CUSTOM &&
+                (newConfig.customLengthDays != config.customLengthDays ||
+                    newConfig.customAnchorDay != config.customAnchorDay))
         onConfigChange(
             if (periodChanged) {
                 newConfig.copy(plan = emptyMap(), fixedAmountCents = 0L)
@@ -184,7 +193,11 @@ fun BudgetScreen(
                 // ---------- 周期 ----------
                 SectionTitle("周期")
                 Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     FilterChip(
                         selected = config.periodType == PERIOD_MONTH,
                         onClick = { apply(config.copy(periodType = PERIOD_MONTH)) },
@@ -194,6 +207,23 @@ fun BudgetScreen(
                         selected = config.periodType == PERIOD_WEEK,
                         onClick = { apply(config.copy(periodType = PERIOD_WEEK)) },
                         label = { Text("每周") }
+                    )
+                    FilterChip(
+                        selected = config.periodType == PERIOD_CUSTOM,
+                        onClick = {
+                            apply(
+                                config.copy(
+                                    periodType = PERIOD_CUSTOM,
+                                    // 第一次切过来时把锚点定在今天，避免绕到很远的过去
+                                    customAnchorDay = if (config.customAnchorDay > 0) {
+                                        config.customAnchorDay
+                                    } else {
+                                        todayDayKey()
+                                    }
+                                )
+                            )
+                        },
+                        label = { Text("自定义") }
                     )
                 }
 
@@ -215,6 +245,68 @@ fun BudgetScreen(
                             selected = config.weekStart == Calendar.SUNDAY,
                             onClick = { apply(config.copy(weekStart = Calendar.SUNDAY)) },
                             label = { Text("周日") }
+                        )
+                    }
+                }
+
+                if (config.periodType == PERIOD_CUSTOM) {
+                    Spacer(Modifier.height(12.dp))
+
+                    var lengthText by remember(config.customLengthDays) {
+                        mutableStateOf(config.customLengthDays.toString())
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "区间长度",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.weight(1f))
+                        OutlinedTextField(
+                            value = lengthText,
+                            onValueChange = { s ->
+                                val n = s.toIntOrNull()
+                                if (s.isEmpty() || (n != null && n in 1..365)) {
+                                    lengthText = s
+                                    if (n != null) apply(config.copy(customLengthDays = n))
+                                }
+                            },
+                            suffix = { Text("天") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.width(130.dp)
+                        )
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { pickingAnchor = true }
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "开始日期",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            text = shortDayLabel(
+                                if (config.customAnchorDay > 0) config.customAnchorDay else todayDayKey()
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "选择起始日",
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.outline
                         )
                     }
                 }
@@ -266,6 +358,20 @@ fun BudgetScreen(
                 }
             }
         }
+    }
+
+    // 自定义周期的起始锚点
+    if (pickingAnchor) {
+        CalendarSheet(
+            initialDay = if (config.customAnchorDay > 0) config.customAnchorDay else todayDayKey(),
+            todayKey = todayDayKey(),
+            daysWithRecords = emptySet(),
+            onPick = {
+                apply(config.copy(customAnchorDay = it))
+                pickingAnchor = false
+            },
+            onDismiss = { pickingAnchor = false }
+        )
     }
 
     // 手动填写某个周期的金额

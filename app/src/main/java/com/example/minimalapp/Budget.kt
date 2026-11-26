@@ -8,6 +8,9 @@ const val PERIOD_MONTH = 0
 /** 周期类型：周（起点由用户指定） */
 const val PERIOD_WEEK = 1
 
+/** 周期类型：自定义（固定天数 + 自由起点） */
+const val PERIOD_CUSTOM = 2
+
 /** 预算方式：自动恒定（每个周期用同一个金额） */
 const val BUDGET_FIXED = 0
 
@@ -31,6 +34,10 @@ data class BudgetConfig(
     val mode: Int = BUDGET_MANUAL,
     val fixedAmountCents: Long = 0L,
     val plan: Map<String, Long> = emptyMap(),
+    /** 自定义周期的长度（天），仅 PERIOD_CUSTOM 时有意义 */
+    val customLengthDays: Int = 30,
+    /** 自定义周期的起始锚点 yyyyMMdd，仅 PERIOD_CUSTOM 时有意义；0 表示今天 */
+    val customAnchorDay: Int = 0,
     /** 连续未填次数；达到 2 次就自动关闭预算，不再打扰 */
     val skippedCount: Int = 0,
     /** 上次弹窗针对的周期 key，用来避免同一天反复弹 */
@@ -52,24 +59,53 @@ fun periodRangeOf(dayKey: Int, config: BudgetConfig): Pair<Int, Int> {
     val c = Calendar.getInstance()
     c.set(y, m - 1, d, 12, 0, 0)
 
-    return if (config.periodType == PERIOD_MONTH) {
-        val start = y * 10000 + m * 100 + 1
-        val lastDay = c.getActualMaximum(Calendar.DAY_OF_MONTH)
-        start to (y * 10000 + m * 100 + lastDay)
-    } else {
-        // Calendar 里周日=1、周一=2…，先算今天离本周起点差几天
-        val dow = c.get(Calendar.DAY_OF_WEEK)
-        val diff = (dow - config.weekStart + 7) % 7
-        c.add(Calendar.DAY_OF_MONTH, -diff)
-        val start = c.get(Calendar.YEAR) * 10000 +
-            (c.get(Calendar.MONTH) + 1) * 100 +
-            c.get(Calendar.DAY_OF_MONTH)
-        c.add(Calendar.DAY_OF_MONTH, 6)
-        val end = c.get(Calendar.YEAR) * 10000 +
-            (c.get(Calendar.MONTH) + 1) * 100 +
-            c.get(Calendar.DAY_OF_MONTH)
-        start to end
+    return when (config.periodType) {
+        PERIOD_MONTH -> {
+            val start = y * 10000 + m * 100 + 1
+            val lastDay = c.getActualMaximum(Calendar.DAY_OF_MONTH)
+            start to (y * 10000 + m * 100 + lastDay)
+        }
+
+        PERIOD_CUSTOM -> {
+            // 从锚点起每 N 天为一个周期；锚点空着就以今天为锚
+            val len = config.customLengthDays.coerceAtLeast(1)
+            val anchor = if (config.customAnchorDay > 0) config.customAnchorDay else dayKey
+            val diff = daysBetweenUtc(anchor, dayKey)
+            // 用 floorDiv：dayKey 在锚点之前时也能落回正确的负序号周期
+            val index = diff.floorDiv(len)
+            val start = shiftDayKey(anchor, index * len)
+            start to shiftDayKey(start, len - 1)
+        }
+
+        else -> {
+            // Calendar 里周日=1、周一=2…，先算今天离本周起点差几天
+            val dow = c.get(Calendar.DAY_OF_WEEK)
+            val diff = (dow - config.weekStart + 7) % 7
+            c.add(Calendar.DAY_OF_MONTH, -diff)
+            val start = c.get(Calendar.YEAR) * 10000 +
+                (c.get(Calendar.MONTH) + 1) * 100 +
+                c.get(Calendar.DAY_OF_MONTH)
+            c.add(Calendar.DAY_OF_MONTH, 6)
+            val end = c.get(Calendar.YEAR) * 10000 +
+                (c.get(Calendar.MONTH) + 1) * 100 +
+                c.get(Calendar.DAY_OF_MONTH)
+            start to end
+        }
     }
+}
+
+/**
+ * 两个日期相差多少天。用 UTC 日历算，避开夏令时导致的 23/25 小时偏差。
+ */
+private fun daysBetweenUtc(from: Int, to: Int): Int {
+    val c = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"))
+    c.clear()
+    c.set(from / 10000, (from / 100) % 100 - 1, from % 100)
+    val a = c.timeInMillis
+    c.clear()
+    c.set(to / 10000, (to / 100) % 100 - 1, to % 100)
+    val b = c.timeInMillis
+    return ((b - a) / 86400000L).toInt()
 }
 
 /** 周期标识：直接用起始日，月/周通用 */
@@ -110,6 +146,9 @@ private fun shiftDayKey(dayKey: Int, delta: Int): Int {
         (c.get(Calendar.MONTH) + 1) * 100 +
         c.get(Calendar.DAY_OF_MONTH)
 }
+
+/** 11月1日 */
+fun shortDayLabel(dayKey: Int): String = "${(dayKey / 100) % 100}月${dayKey % 100}日"
 
 /** 周期区间的展示文案：11月1日 - 11月30日 / 11月24日 - 11月30日（跨年时带上年份） */
 fun periodLabel(range: Pair<Int, Int>): String {

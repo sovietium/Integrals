@@ -147,6 +147,8 @@ class RecordStore(context: Context) {
                 mode = o.optInt("mode", BUDGET_MANUAL),
                 fixedAmountCents = o.optLong("fixedAmountCents", 0L),
                 plan = plan,
+                customLengthDays = o.optInt("customLengthDays", 30),
+                customAnchorDay = o.optInt("customAnchorDay", 0),
                 skippedCount = o.optInt("skippedCount", 0),
                 lastPromptedKey = o.optString("lastPromptedKey", "")
             )
@@ -163,6 +165,8 @@ class RecordStore(context: Context) {
             .put("mode", config.mode)
             .put("fixedAmountCents", config.fixedAmountCents)
             .put("plan", planObj)
+            .put("customLengthDays", config.customLengthDays)
+            .put("customAnchorDay", config.customAnchorDay)
             .put("skippedCount", config.skippedCount)
             .put("lastPromptedKey", config.lastPromptedKey)
         prefs.edit().putString(KEY_BUDGET, o.toString()).apply()
