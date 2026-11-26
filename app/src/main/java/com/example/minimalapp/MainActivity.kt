@@ -61,6 +61,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -95,7 +96,7 @@ private val INCOME_CATEGORIES =
 /** 列表只显示时分 —— 日期已经在顶部导航里了，不必每条重复 */
 private val HOUR_FMT = SimpleDateFormat("HH:mm", Locale.getDefault())
 
-private val INCOME_GREEN = Color(0xFF2E7D32)
+internal val INCOME_GREEN = Color(0xFF2E7D32)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -127,6 +128,49 @@ private fun LedgerScreen(store: RecordStore) {
     // 预算：配置单独存，首页只负责展示当前查看周期的余额
     var budgetConfig by remember { mutableStateOf(store.loadBudget()) }
     var showBudget by remember { mutableStateOf(false) }
+    var showDetail by remember { mutableStateOf(false) }
+    // 续期弹窗：待填的下一期区间，以及输入内容
+    var promptRange by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var promptText by remember { mutableStateOf("") }
+
+    fun persistBudget(newConfig: BudgetConfig) {
+        budgetConfig = newConfig
+        store.saveBudget(newConfig)
+    }
+
+    /** 续期弹窗被跳过：记一次，连续两次就把预算关掉，不再打扰 */
+    fun skipBudgetPrompt(nextKey: String) {
+        val skipped = budgetConfig.skippedCount + 1
+        persistBudget(
+            budgetConfig.copy(
+                skippedCount = skipped,
+                lastPromptedKey = nextKey,
+                enabled = skipped < 2 && budgetConfig.enabled
+            )
+        )
+        promptRange = null
+    }
+
+    // 手动计划的续期：只在「某个周期的最后一天」问下一期。
+    // 下一期已经填过、或今天已经问过这一期，就不再打扰。
+    val todayKey = remember { todayDayKey() }
+    LaunchedEffect(budgetConfig, todayKey) {
+        val cfg = budgetConfig
+        if (!cfg.enabled || cfg.mode != BUDGET_MANUAL) return@LaunchedEffect
+
+        val current = periodRangeOf(todayKey, cfg)
+        if (todayKey != current.second) return@LaunchedEffect
+
+        val next = nextPeriodRange(current, cfg)
+        val nextKey = next.first.toString()
+
+        if (cfg.plan.containsKey(nextKey)) return@LaunchedEffect
+        if (cfg.lastPromptedKey == nextKey) return@LaunchedEffect
+
+        promptRange = next
+        // 预填上一期的金额：多数时候只是微调
+        promptText = cfg.plan[current.first.toString()]?.let { centsToInput(it) } ?: ""
+    }
 
     // 当前查看的日期，编码为 yyyyMMdd 整数（如 20261122），比较和排序都直接
     var selectedDay by remember { mutableIntStateOf(todayDayKey()) }
@@ -244,10 +288,14 @@ private fun LedgerScreen(store: RecordStore) {
         records.mapTo(HashSet()) { dayOf(it.ts) }
     }
 
-    // 当前查看日所在周期的预算：(额度, 剩余)。没设预算时为 null，不能当成 0
+    // 当前查看日所在周期的预算：(额度, 剩余)。没设预算或已关闭时为 null，不能当成 0
     val budgetInfo = remember(budgetConfig, records, selectedDay) {
         val range = periodRangeOf(selectedDay, budgetConfig)
-        val amount = budgetAmountOf(range.first.toString(), budgetConfig)
+        val amount = if (!budgetConfig.enabled) {
+            null
+        } else {
+            budgetAmountOf(range.first.toString(), budgetConfig)
+        }
         if (amount == null) {
             null
         } else {
@@ -383,6 +431,10 @@ private fun LedgerScreen(store: RecordStore) {
     if (showDataSheet) {
         DataSheet(
             snapshotCount = snapshots.list().size,
+            onOpenDetail = {
+                showDataSheet = false
+                showDetail = true
+            },
             onOpenBudget = {
                 showDataSheet = false
                 showBudget = true
@@ -536,13 +588,81 @@ private fun LedgerScreen(store: RecordStore) {
                 config = budgetConfig,
                 records = records,
                 viewDay = selectedDay,
-                onConfigChange = {
-                    budgetConfig = it
-                    store.saveBudget(it)
-                },
+                onConfigChange = { persistBudget(it) },
                 onDismiss = { showBudget = false }
             )
         }
+    }
+
+    if (showDetail) {
+        Dialog(
+            onDismissRequest = { showDetail = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            DetailScreen(
+                records = records,
+                initialDay = todayKey,
+                onDismiss = { showDetail = false }
+            )
+        }
+    }
+
+    // 续期弹窗：某个周期的最后一天问下一期多少
+    promptRange?.let { range ->
+        val nextKey = range.first.toString()
+        val cents = parseYuanToCents(promptText)
+
+        AlertDialog(
+            onDismissRequest = { skipBudgetPrompt(nextKey) },
+            title = { Text("下一期预算") },
+            text = {
+                Column {
+                    Text(
+                        text = periodLabel(range),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = promptText,
+                        onValueChange = { s ->
+                            if (s.isEmpty() || s.matches(Regex("^\\d{0,7}(\\.\\d{0,2})?$"))) {
+                                promptText = s
+                            }
+                        },
+                        label = { Text("金额") },
+                        prefix = { Text("¥") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "不填则这一期不设预算；连续两期不填，预算会自动关闭。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        persistBudget(
+                            budgetConfig.copy(
+                                plan = budgetConfig.plan + (nextKey to cents),
+                                skippedCount = 0,
+                                lastPromptedKey = nextKey,
+                                enabled = true
+                            )
+                        )
+                        promptRange = null
+                    },
+                    enabled = cents > 0L
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { skipBudgetPrompt(nextKey) }) { Text("暂不设置") }
+            }
+        )
     }
 }
 
@@ -1359,7 +1479,7 @@ private fun ManageMethodsSheet(
 /* ---------------- 日期：用 yyyyMMdd 的整数表示 ---------------- */
 
 /** 结余这类金额：正数显式带 +，负数沿用 formatYuan 自带的 - */
-private fun formatSigned(cents: Long): String =
+internal fun formatSigned(cents: Long): String =
     if (cents > 0L) "+" + formatYuan(cents) else formatYuan(cents)
 
 /** 分 -> 输入框里的元字符串，去掉无意义的尾零（1500 -> "15"，1550 -> "15.5"） */
@@ -1531,7 +1651,7 @@ private fun MethodChips(
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CalendarSheet(
+internal fun CalendarSheet(
     initialDay: Int,
     todayKey: Int,
     daysWithRecords: Set<Int>,
@@ -1698,6 +1818,7 @@ private data class SnapshotItem(val file: File, val count: Int, val modified: Lo
 @Composable
 private fun DataSheet(
     snapshotCount: Int,
+    onOpenDetail: () -> Unit,
     onOpenBudget: () -> Unit,
     onExport: () -> Unit,
     onImport: () -> Unit,
@@ -1717,15 +1838,14 @@ private fun DataSheet(
                 .padding(horizontal = 20.dp)
                 .padding(top = 20.dp, bottom = 28.dp)
         ) {
-            Text("数据备份", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "备份是一个 JSON 文件，包含全部记录和付款方式，导回来不会变形。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Text("更多", style = MaterialTheme.typography.titleMedium)
 
             Spacer(Modifier.height(12.dp))
+
+            DataRow(
+                title = "详细信息",
+                subtitle = "按区间查看各分类的收支累计"
+            ) { onOpenDetail() }
 
             DataRow(
                 title = "预算",

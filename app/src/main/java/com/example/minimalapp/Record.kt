@@ -146,7 +146,9 @@ class RecordStore(context: Context) {
                 weekStart = o.optInt("weekStart", java.util.Calendar.MONDAY),
                 mode = o.optInt("mode", BUDGET_MANUAL),
                 fixedAmountCents = o.optLong("fixedAmountCents", 0L),
-                plan = plan
+                plan = plan,
+                skippedCount = o.optInt("skippedCount", 0),
+                lastPromptedKey = o.optString("lastPromptedKey", "")
             )
         }.getOrDefault(BudgetConfig())
     }
@@ -161,6 +163,8 @@ class RecordStore(context: Context) {
             .put("mode", config.mode)
             .put("fixedAmountCents", config.fixedAmountCents)
             .put("plan", planObj)
+            .put("skippedCount", config.skippedCount)
+            .put("lastPromptedKey", config.lastPromptedKey)
         prefs.edit().putString(KEY_BUDGET, o.toString()).apply()
     }
 

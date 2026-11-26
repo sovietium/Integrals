@@ -30,7 +30,11 @@ data class BudgetConfig(
     val weekStart: Int = Calendar.MONDAY,
     val mode: Int = BUDGET_MANUAL,
     val fixedAmountCents: Long = 0L,
-    val plan: Map<String, Long> = emptyMap()
+    val plan: Map<String, Long> = emptyMap(),
+    /** 连续未填次数；达到 2 次就自动关闭预算，不再打扰 */
+    val skippedCount: Int = 0,
+    /** 上次弹窗针对的周期 key，用来避免同一天反复弹 */
+    val lastPromptedKey: String = ""
 ) {
     /** 当前配置下有没有可用的预算（没填就等于没设预算，不能当成 0 元处理） */
     val hasAnyBudget: Boolean
@@ -92,6 +96,10 @@ fun nextPeriods(fromDayKey: Int, config: BudgetConfig, count: Int): List<Pair<In
     }
     return out
 }
+
+/** 紧接在 [current] 之后的那个周期 */
+fun nextPeriodRange(current: Pair<Int, Int>, config: BudgetConfig): Pair<Int, Int> =
+    periodRangeOf(shiftDayKey(current.second, 1), config)
 
 /** 日期加减天数（本文件自用，避免和界面层的同名函数耦合） */
 private fun shiftDayKey(dayKey: Int, delta: Int): Int {

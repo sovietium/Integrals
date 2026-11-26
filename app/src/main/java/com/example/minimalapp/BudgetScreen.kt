@@ -249,7 +249,10 @@ fun BudgetScreen(
                 if (config.mode == BUDGET_FIXED) {
                     FixedAmountEditor(
                         amountCents = config.fixedAmountCents,
-                        onChange = { onConfigChange(config.copy(fixedAmountCents = it)) }
+                        onChange = {
+                            // 填了金额才算启用；清空即关闭
+                            onConfigChange(config.copy(fixedAmountCents = it, enabled = it > 0L))
+                        }
                     )
                 } else {
                     ManualPlanEditor(
@@ -300,7 +303,13 @@ fun BudgetScreen(
                     onClick = {
                         val newPlan = config.plan.toMutableMap()
                         if (cents > 0L) newPlan[key] = cents else newPlan.remove(key)
-                        onConfigChange(config.copy(plan = newPlan))
+                        onConfigChange(
+                            config.copy(
+                                plan = newPlan,
+                                // 有任何一期填了金额就算启用；全空则关闭
+                                enabled = newPlan.isNotEmpty()
+                            )
+                        )
                         editingPeriod = null
                     },
                     enabled = editingText.isBlank() || cents > 0L
