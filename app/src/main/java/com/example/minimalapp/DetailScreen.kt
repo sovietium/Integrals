@@ -68,8 +68,14 @@ fun DetailScreen(
     val incomeTotal = inRange.filter { it.isIncome }.sumOf { it.cents }
     val net = incomeTotal - expenseTotal
 
-    val expenseByCat = remember(inRange) { groupByCategory(inRange, TYPE_EXPENSE) }
-    val incomeByCat = remember(inRange) { groupByCategory(inRange, TYPE_INCOME) }
+    var byMethod by remember { mutableStateOf(false) }
+
+    val expenseGroups = remember(inRange, byMethod) {
+        if (byMethod) groupByMethod(inRange, TYPE_EXPENSE) else groupByCategory(inRange, TYPE_EXPENSE)
+    }
+    val incomeGroups = remember(inRange, byMethod) {
+        if (byMethod) groupByMethod(inRange, TYPE_INCOME) else groupByCategory(inRange, TYPE_INCOME)
+    }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -200,19 +206,43 @@ fun DetailScreen(
 
                 Spacer(Modifier.height(24.dp))
 
-                if (expenseByCat.isEmpty() && incomeByCat.isEmpty()) {
+                // 切换汇总维度：按分类，还是按付款方式
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !byMethod,
+                        onClick = { byMethod = false },
+                        label = { Text("按分类") }
+                    )
+                    FilterChip(
+                        selected = byMethod,
+                        onClick = { byMethod = true },
+                        label = { Text("按方式") }
+                    )
+                }
+
+                Spacer(Modifier.height(16.dp))
+
+                if (expenseGroups.isEmpty() && incomeGroups.isEmpty()) {
                     Text(
                         text = "这个区间没有记录",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 } else {
-                    if (expenseByCat.isNotEmpty()) {
-                        CategorySection("支出构成", expenseByCat, expenseTotal)
+                    if (expenseGroups.isNotEmpty()) {
+                        CategorySection(
+                            title = if (byMethod) "支出 · 按方式" else "支出构成",
+                            items = expenseGroups,
+                            total = expenseTotal
+                        )
                         Spacer(Modifier.height(20.dp))
                     }
-                    if (incomeByCat.isNotEmpty()) {
-                        CategorySection("收入构成", incomeByCat, incomeTotal)
+                    if (incomeGroups.isNotEmpty()) {
+                        CategorySection(
+                            title = if (byMethod) "收入 · 按方式" else "收入构成",
+                            items = incomeGroups,
+                            total = incomeTotal
+                        )
                     }
                 }
             }
@@ -335,6 +365,13 @@ private fun groupByCategory(records: List<Record>, type: Int): List<Pair<String,
     records.filter { it.type == type }
         .groupBy { it.category }
         .map { (c, list) -> c to list.sumOf { it.cents } }
+        .sortedByDescending { it.second }
+
+/** 按付款方式汇总；没选方式的归到「未指定」，不让它们消失 */
+private fun groupByMethod(records: List<Record>, type: Int): List<Pair<String, Long>> =
+    records.filter { it.type == type }
+        .groupBy { it.payMethod.ifBlank { METHOD_UNSPECIFIED } }
+        .map { (m, list) -> m to list.sumOf { it.cents } }
         .sortedByDescending { it.second }
 
 /** 某个月的区间 */

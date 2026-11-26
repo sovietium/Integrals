@@ -98,6 +98,9 @@ private val HOUR_FMT = SimpleDateFormat("HH:mm", Locale.getDefault())
 
 internal val INCOME_GREEN = Color(0xFF2E7D32)
 
+/** 预算吃紧时的提示色（橙），剩余低于 20% 时使用 */
+internal val WARN_ORANGE = Color(0xFFEF6C00)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -854,20 +857,24 @@ private fun DayHeader(
                     .padding(start = 16.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                budgetInfo?.let { (_, remaining) ->
+                budgetInfo?.let { (amount, remaining) ->
+                    // 百分比：剩余时是「还剩多少比例」，超支时是「超了多少比例」
+                    val ratio = if (amount > 0L) remaining.toFloat() / amount.toFloat() else 0f
                     val over = remaining < 0L
+                    val tight = !over && ratio < 0.2f
+                    val percent = (kotlin.math.abs(ratio) * 100).toInt()
                     Text(
                         text = if (over) {
-                            "预算超 ${formatYuan(-remaining)}"
+                            "预算超 ${formatYuan(-remaining)} $percent%"
                         } else {
-                            "预算剩 ${formatYuan(remaining)}"
+                            "预算剩 ${formatYuan(remaining)} $percent%"
                         },
                         style = MaterialTheme.typography.labelMedium,
-                        // 超支是硬指标，用红色，但字重保持常规
-                        color = if (over) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                        // 字重始终常规：颜色承担提示，不加粗
+                        color = when {
+                            over -> MaterialTheme.colorScheme.error
+                            tight -> WARN_ORANGE
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
                         }
                     )
                 }
