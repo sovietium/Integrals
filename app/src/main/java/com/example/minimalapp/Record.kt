@@ -10,6 +10,9 @@ const val TYPE_EXPENSE = 0
 /** 收入 */
 const val TYPE_INCOME = 1
 
+/** 转账：钱在方式之间搬运，既不是消费也不是收入，不计入任何收支合计 */
+const val TYPE_TRANSFER = 2
+
 /** 未指定付款方式时在界面上显示的文案（不可作为用户自建的标签） */
 const val METHOD_UNSPECIFIED = "未指定"
 
@@ -29,9 +32,13 @@ data class Record(
     val category: String,
     val note: String,
     val ts: Long,
-    val payMethod: String = ""
+    val payMethod: String = "",
+    /** 仅转账使用：钱转到的那个方式 */
+    val toMethod: String = ""
 ) {
     val isExpense: Boolean get() = type == TYPE_EXPENSE
+    val isIncome: Boolean get() = type == TYPE_INCOME
+    val isTransfer: Boolean get() = type == TYPE_TRANSFER
 
     /** 用于界面展示：空串显示为「未指定」 */
     val methodLabel: String get() = payMethod.ifBlank { METHOD_UNSPECIFIED }
@@ -69,8 +76,9 @@ class RecordStore(context: Context) {
                             category = o.optString("category", "其他"),
                             note = o.optString("note", ""),
                             ts = o.optLong("ts"),
-                            // 旧数据没有这个字段，读出来是空串，即「未指定」
-                            payMethod = o.optString("payMethod", "")
+                            // 旧数据没有这些字段，读出来是空串
+                            payMethod = o.optString("payMethod", ""),
+                            toMethod = o.optString("toMethod", "")
                         )
                     )
                 }
@@ -91,6 +99,7 @@ class RecordStore(context: Context) {
                     .put("note", r.note)
                     .put("ts", r.ts)
                     .put("payMethod", r.payMethod)
+                    .put("toMethod", r.toMethod)
             )
         }
         prefs.edit().putString(KEY_RECORDS, arr.toString()).apply()

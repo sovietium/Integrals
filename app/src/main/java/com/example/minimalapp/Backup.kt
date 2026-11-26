@@ -50,6 +50,7 @@ fun encodeBackup(records: List<Record>, methods: List<String>, appVersion: Strin
                 .put("note", r.note)
                 .put("ts", r.ts)
                 .put("payMethod", r.payMethod)
+                .put("toMethod", r.toMethod)
         )
     }
 
@@ -109,7 +110,8 @@ fun decodeBackup(text: String): ParsedBackup {
                 category = o.optString("category", "其他").ifBlank { "其他" },
                 note = o.optString("note", ""),
                 ts = o.optLong("ts", id),
-                payMethod = o.optString("payMethod", "")
+                payMethod = o.optString("payMethod", ""),
+                toMethod = o.optString("toMethod", "")
             )
         )
     }

@@ -293,7 +293,7 @@ private fun LedgerScreen(store: RecordStore) {
                 showAddSheet = false
                 editingRecord = null
             },
-            onSave = { cents, type, category, note, payMethod, day ->
+            onSave = { cents, type, category, note, payMethod, toMethod, day ->
                 val editing = editingRecord
                 if (editing != null) {
                     // 修改：按 id 替换，时分沿用原记录，只有日期可能变
@@ -307,6 +307,7 @@ private fun LedgerScreen(store: RecordStore) {
                                     category = category,
                                     note = note,
                                     payMethod = payMethod,
+                                    toMethod = toMethod,
                                     ts = newTs
                                 )
                             } else {
@@ -324,7 +325,8 @@ private fun LedgerScreen(store: RecordStore) {
                         category = category,
                         note = note,
                         ts = ts,
-                        payMethod = payMethod
+                        payMethod = payMethod,
+                        toMethod = toMethod
                     )
                     update((records + newRecord).sortedByDescending { it.ts })
                 }
@@ -523,8 +525,9 @@ private fun DayHeader(
     val expense = remember(dayRecords) {
         dayRecords.filter { it.isExpense }.sumOf { it.cents }
     }
+    // 只统计真正的收入：转账既不算支出也不算收入，否则充卡会被算成收入
     val income = remember(dayRecords) {
-        dayRecords.filterNot { it.isExpense }.sumOf { it.cents }
+        dayRecords.filter { it.isIncome }.sumOf { it.cents }
     }
     val net = income - expense
 
@@ -532,7 +535,7 @@ private fun DayHeader(
         monthRecords.filter { it.isExpense }.sumOf { it.cents }
     }
     val monthIncome = remember(monthRecords) {
-        monthRecords.filterNot { it.isExpense }.sumOf { it.cents }
+        monthRecords.filter { it.isIncome }.sumOf { it.cents }
     }
     val monthNet = monthIncome - monthExpense
 
@@ -660,6 +663,34 @@ private fun DayHeader(
                 )
             }
 
+            // 当日的方式明细：必须紧跟当日三项，不能落到「本月」下面去
+            AnimatedVisibility(visible = expandedType != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val list = expandedType?.let { breakdownOf(it) }.orEmpty()
+                    list.forEach { (method, amount) ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "${method.ifBlank { METHOD_UNSPECIFIED }} ${formatYuan(amount)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+
             // 本月汇总：默认只露一个很矮的小标签，点它才展开三项
             Row(
                 modifier = Modifier
@@ -726,33 +757,6 @@ private fun DayHeader(
                         style = MaterialTheme.typography.labelSmall,
                         color = monthNetColor
                     )
-                }
-            }
-
-            AnimatedVisibility(visible = expandedType != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    val list = expandedType?.let { breakdownOf(it) }.orEmpty()
-                    list.forEach { (method, amount) ->
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                text = "${method.ifBlank { METHOD_UNSPECIFIED }} ${formatYuan(amount)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -843,18 +847,23 @@ private fun RecordRow(record: Record, onDelete: () -> Unit, onLongPress: () -> U
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = record.category,
+                    text = if (record.isTransfer) "转账" else record.category,
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.titleMedium
                 )
                 Text(
-                    text = (if (record.isExpense) "-" else "+") + formatYuan(record.cents),
+                    text = when {
+                        record.isTransfer -> formatYuan(record.cents)
+                        record.isExpense -> "-" + formatYuan(record.cents)
+                        else -> "+" + formatYuan(record.cents)
+                    },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (record.isExpense) {
-                        MaterialTheme.colorScheme.onSurface
-                    } else {
-                        INCOME_GREEN
+                    // 转账既不是花掉也不是赚到，用中性色，不给正负号
+                    color = when {
+                        record.isTransfer -> MaterialTheme.colorScheme.onSurfaceVariant
+                        record.isExpense -> MaterialTheme.colorScheme.onSurface
+                        else -> INCOME_GREEN
                     }
                 )
                 IconButton(onClick = onDelete) {
@@ -868,7 +877,12 @@ private fun RecordRow(record: Record, onDelete: () -> Unit, onLongPress: () -> U
 
             val subtitle = buildString {
                 append(HOUR_FMT.format(Date(record.ts)))
-                if (record.payMethod.isNotBlank()) {
+                if (record.isTransfer) {
+                    append(" · ")
+                    append(record.payMethod.ifBlank { METHOD_UNSPECIFIED })
+                    append(" → ")
+                    append(record.toMethod.ifBlank { METHOD_UNSPECIFIED })
+                } else if (record.payMethod.isNotBlank()) {
                     append(" · ")
                     append(record.payMethod)
                 }
@@ -906,19 +920,30 @@ private fun AddRecordSheet(
     daysWithRecords: Set<Int>,
     onManageMethods: () -> Unit,
     onDismiss: () -> Unit,
-    onSave: (cents: Long, type: Int, category: String, note: String, payMethod: String, day: Int) -> Unit
+    onSave: (
+        cents: Long,
+        type: Int,
+        category: String,
+        note: String,
+        payMethod: String,
+        toMethod: String,
+        day: Int
+    ) -> Unit
 ) {
     var type by remember { mutableIntStateOf(initial?.type ?: TYPE_EXPENSE) }
     var amount by remember { mutableStateOf(initial?.let { centsToInput(it.cents) } ?: "") }
     var category by remember { mutableStateOf(initial?.category ?: EXPENSE_CATEGORIES.first()) }
     var note by remember { mutableStateOf(initial?.note ?: "") }
     var payMethod by remember { mutableStateOf(initial?.payMethod ?: "") }
+    var toMethod by remember { mutableStateOf(initial?.toMethod ?: "") }
     var day by remember { mutableIntStateOf(initial?.let { dayOf(it.ts) } ?: defaultDay) }
     var showCalendar by remember { mutableStateOf(false) }
 
     val cents = parseYuanToCents(amount)
-    val canSave = cents > 0
     val isEditing = initial != null
+    // 转账必须有明确的「从」和「到」，而且不能是同一个
+    val transferReady = payMethod.isNotBlank() && toMethod.isNotBlank() && payMethod != toMethod
+    val canSave = cents > 0 && (type != TYPE_TRANSFER || transferReady)
 
     // skipPartiallyExpanded = true：跳过「半屏」这个中间态，一弹出就是完全展开。
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -961,6 +986,15 @@ private fun AddRecordSheet(
                         category = INCOME_CATEGORIES.first()
                     },
                     label = { Text("收入") }
+                )
+                FilterChip(
+                    selected = type == TYPE_TRANSFER,
+                    onClick = {
+                        type = TYPE_TRANSFER
+                        // 转账没有分类概念，清空避免残留上一次的选择
+                        category = ""
+                    },
+                    label = { Text("转账") }
                 )
             }
 
@@ -1007,68 +1041,55 @@ private fun AddRecordSheet(
 
             Spacer(Modifier.height(20.dp))
 
-            Text("分类", style = MaterialTheme.typography.labelLarge)
-            Spacer(Modifier.height(8.dp))
+            if (type == TYPE_TRANSFER) {
+                // 转账没有分类，只需要「从哪 → 到哪」
+                Text("从", style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.height(8.dp))
+                MethodChips(
+                    methods = methods,
+                    selected = payMethod,
+                    onSelect = { payMethod = if (payMethod == it) "" else it },
+                    onManage = onManageMethods
+                )
 
-            val cats = if (type == TYPE_EXPENSE) EXPENSE_CATEGORIES else INCOME_CATEGORIES
-            // 用 FlowRow 让每个 chip 宽度随文字自适应：文字左右留白相等 → 视觉居中，
-            // 「生活费」这类三字分类也不会被挤成两行。若用 weight 等分，chip 会被撑宽而文字仍左对齐。
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                cats.forEach { c ->
-                    FilterChip(
-                        selected = c == category,
-                        onClick = { category = c },
-                        label = {
-                            Text(
-                                text = c,
-                                maxLines = 1,
-                                softWrap = false,
-                                textAlign = TextAlign.Center
-                            )
-                        }
+                Spacer(Modifier.height(16.dp))
+
+                Text("到", style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.height(8.dp))
+                MethodChips(
+                    methods = methods,
+                    selected = toMethod,
+                    onSelect = { toMethod = if (toMethod == it) "" else it },
+                    onManage = onManageMethods
+                )
+
+                if (methods.size < 2) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "转账需要至少两个方式，先在「＋」里添加。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
                     )
-                }
-            }
-
-            Spacer(Modifier.height(20.dp))
-
-            // 支出叫「付款方式」，收入叫「收入方式」，但两者共用同一组标签
-            Text(
-                text = if (type == TYPE_EXPENSE) "付款方式（可选）" else "收入方式（可选）",
-                style = MaterialTheme.typography.labelLarge
-            )
-            Spacer(Modifier.height(8.dp))
-
-            if (methods.isEmpty()) {
-                OutlinedButton(
-                    onClick = onManageMethods,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text("添加付款方式")
                 }
             } else {
+                Text("分类", style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.height(8.dp))
+
+                val cats = if (type == TYPE_EXPENSE) EXPENSE_CATEGORIES else INCOME_CATEGORIES
+                // 用 FlowRow 让每个 chip 宽度随文字自适应：文字左右留白相等 → 视觉居中，
+                // 「生活费」这类三字分类也不会被挤成两行。若用 weight 等分，chip 会被撑宽而文字仍左对齐。
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    methods.forEach { m ->
+                    cats.forEach { c ->
                         FilterChip(
-                            selected = m == payMethod,
-                            onClick = { payMethod = if (payMethod == m) "" else m },
+                            selected = c == category,
+                            onClick = { category = c },
                             label = {
                                 Text(
-                                    text = m,
+                                    text = c,
                                     maxLines = 1,
                                     softWrap = false,
                                     textAlign = TextAlign.Center
@@ -1076,13 +1097,23 @@ private fun AddRecordSheet(
                             }
                         )
                     }
-                    // 末尾的「＋」不是新记一笔，而是进入方式管理
-                    FilterChip(
-                        selected = false,
-                        onClick = onManageMethods,
-                        label = { Text("＋") }
-                    )
                 }
+
+                Spacer(Modifier.height(20.dp))
+
+                // 支出叫「付款方式」，收入叫「收入方式」，但两者共用同一组标签
+                Text(
+                    text = if (type == TYPE_EXPENSE) "付款方式（可选）" else "收入方式（可选）",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Spacer(Modifier.height(8.dp))
+
+                MethodChips(
+                    methods = methods,
+                    selected = payMethod,
+                    onSelect = { payMethod = if (payMethod == it) "" else it },
+                    onManage = onManageMethods
+                )
             }
 
             Spacer(Modifier.height(20.dp))
@@ -1098,7 +1129,9 @@ private fun AddRecordSheet(
             Spacer(Modifier.height(24.dp))
 
             Button(
-                onClick = { onSave(cents, type, category, note.trim(), payMethod, day) },
+                onClick = {
+                    onSave(cents, type, category, note.trim(), payMethod, toMethod, day)
+                },
                 enabled = canSave,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1106,7 +1139,9 @@ private fun AddRecordSheet(
             ) {
                 Text(
                     when {
+                        type == TYPE_TRANSFER && !transferReady -> "请选择转出与转入方式"
                         !canSave -> "请输入金额"
+                        type == TYPE_TRANSFER -> "转账 ${formatYuan(cents)}"
                         isEditing -> "保存修改 ${formatYuan(cents)}"
                         else -> "保存 ${formatYuan(cents)}"
                     }
@@ -1431,6 +1466,54 @@ private fun monthCells(ym: Int): List<Int?> {
         repeat(leading) { add(null) }
         for (d in 1..days) add(year * 10000 + month * 100 + d)
         while (size % 7 != 0) add(null)
+    }
+}
+
+/** 一组方式标签 + 末尾的「＋」管理入口；列表为空时退化成「添加付款方式」按钮 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MethodChips(
+    methods: List<String>,
+    selected: String,
+    onSelect: (String) -> Unit,
+    onManage: () -> Unit
+) {
+    if (methods.isEmpty()) {
+        OutlinedButton(onClick = onManage, modifier = Modifier.fillMaxWidth()) {
+            Icon(
+                imageVector = Icons.Default.Add,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text("添加付款方式")
+        }
+    } else {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            methods.forEach { m ->
+                FilterChip(
+                    selected = m == selected,
+                    onClick = { onSelect(m) },
+                    label = {
+                        Text(
+                            text = m,
+                            maxLines = 1,
+                            softWrap = false,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                )
+            }
+            FilterChip(
+                selected = false,
+                onClick = onManage,
+                label = { Text("＋") }
+            )
+        }
     }
 }
 
