@@ -51,6 +51,17 @@ data class BudgetConfig(
         }
 }
 
+/** 首页预算行要展示的内容 */
+data class BudgetDisplay(
+    val amount: Long,
+    val remaining: Long,
+    /** 距离本周期结束还有几天；负数表示这个周期已经是过去的了 */
+    val daysLeft: Int
+)
+
+/** 两个日期相差多少天（to - from） */
+fun daysBetween(from: Int, to: Int): Int = daysBetweenUtc(from, to)
+
 /** 某天所在周期的区间，返回 (起始日, 结束日)，都是 yyyyMMdd */
 fun periodRangeOf(dayKey: Int, config: BudgetConfig): Pair<Int, Int> {
     val y = dayKey / 10000

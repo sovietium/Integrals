@@ -291,7 +291,7 @@ private fun LedgerScreen(store: RecordStore) {
         records.mapTo(HashSet()) { dayOf(it.ts) }
     }
 
-    // 当前查看日所在周期的预算：(额度, 剩余)。没设预算或已关闭时为 null，不能当成 0
+    // 当前查看日所在周期的预算。没设预算或已关闭时为 null，不能当成 0
     val budgetInfo = remember(budgetConfig, records, selectedDay) {
         val range = periodRangeOf(selectedDay, budgetConfig)
         val amount = if (!budgetConfig.enabled) {
@@ -305,7 +305,11 @@ private fun LedgerScreen(store: RecordStore) {
             val spent = records
                 .filter { it.isExpense && dayOf(it.ts) in range.first..range.second }
                 .sumOf { it.cents }
-            amount to (amount - spent)
+            BudgetDisplay(
+                amount = amount,
+                remaining = amount - spent,
+                daysLeft = daysBetween(selectedDay, range.second)
+            )
         }
     }
 
@@ -684,8 +688,8 @@ private fun DayHeader(
     dayKey: Int,
     dayRecords: List<Record>,
     monthRecords: List<Record>,
-    /** (预算额度, 剩余)；null 表示这个周期没设预算 */
-    budgetInfo: Pair<Long, Long>?,
+    /** (预算额度, 剩余, 距重置天数)；null 表示这个周期没设预算 */
+    budgetInfo: BudgetDisplay?,
     canGoNext: Boolean,
     onPrev: () -> Unit,
     onNext: () -> Unit,
@@ -857,17 +861,21 @@ private fun DayHeader(
                     .padding(start = 16.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                budgetInfo?.let { (amount, remaining) ->
+                budgetInfo?.let { info ->
                     // 百分比：剩余时是「还剩多少比例」，超支时是「超了多少比例」
-                    val ratio = if (amount > 0L) remaining.toFloat() / amount.toFloat() else 0f
-                    val over = remaining < 0L
+                    val ratio = if (info.amount > 0L) {
+                        info.remaining.toFloat() / info.amount.toFloat()
+                    } else {
+                        0f
+                    }
+                    val over = info.remaining < 0L
                     val tight = !over && ratio < 0.2f
                     val percent = (kotlin.math.abs(ratio) * 100).toInt()
                     Text(
                         text = if (over) {
-                            "预算超 ${formatYuan(-remaining)} $percent%"
+                            "预算超 ${formatYuan(-info.remaining)} $percent%"
                         } else {
-                            "预算剩 ${formatYuan(remaining)} $percent%"
+                            "预算剩 ${formatYuan(info.remaining)} $percent%"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         // 字重始终常规：颜色承担提示，不加粗
@@ -877,6 +885,21 @@ private fun DayHeader(
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                         }
                     )
+
+                    // 距离重置还有几天；翻到已经过去的周期时不显示，免得出现负数
+                    if (info.daysLeft >= 0) {
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = if (info.daysLeft == 0) {
+                                "已用预算今天重置"
+                            } else {
+                                "已用预算将于 ${info.daysLeft} 天后重置"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
                 }
 
                 Spacer(Modifier.weight(1f))
