@@ -343,7 +343,7 @@ fun BudgetScreen(
                     FilterChip(
                         selected = config.mode == BUDGET_FIXED,
                         onClick = { apply(config.copy(mode = BUDGET_FIXED)) },
-                        label = { Text("自动恒定") }
+                        label = { Text("自动填写") }
                     )
                     FilterChip(
                         selected = config.mode == BUDGET_MANUAL,
@@ -526,16 +526,14 @@ private fun FixedAmountEditor(amountCents: Long, onChange: (Long) -> Unit) {
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             modifier = Modifier.fillMaxWidth()
         )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = if (cents > 0L) {
-                "每个周期自动沿用 ${formatYuan(cents)}，不需要再填。"
-            } else {
-                "填了金额才会生效；留空等于没设预算。"
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        if (cents > 0L) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "每个周期沿用 ${formatYuan(cents)}。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 

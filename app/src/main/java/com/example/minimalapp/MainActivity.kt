@@ -1772,14 +1772,6 @@ internal fun CalendarSheet(
                     }
                 }
             }
-
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = "数字下方的圆点表示那天有记录",
-                modifier = Modifier.padding(start = 6.dp),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
     }
 }
@@ -1872,33 +1864,16 @@ private fun DataSheet(
 
             Spacer(Modifier.height(12.dp))
 
-            DataRow(
-                title = "详细信息",
-                subtitle = "按区间查看各分类的收支累计"
-            ) { onOpenDetail() }
+            DataRow(title = "详细信息") { onOpenDetail() }
 
-            DataRow(
-                title = "预算",
-                subtitle = "设置周期与额度，首页显示本周期剩余"
-            ) { onOpenBudget() }
+            DataRow(title = "预算") { onOpenBudget() }
 
-            DataRow(
-                title = "导出备份",
-                subtitle = "存成一个 JSON 文件，位置自己选"
-            ) { onExport() }
+            DataRow(title = "导出备份") { onExport() }
 
-            DataRow(
-                title = "导入备份",
-                subtitle = "从 JSON 恢复，默认合并，不覆盖现有记录"
-            ) { onImport() }
+            DataRow(title = "导入备份") { onImport() }
 
             DataRow(
                 title = "恢复自动备份",
-                subtitle = if (snapshotCount > 0) {
-                    "导入前自动生成，当前保留 $snapshotCount 份"
-                } else {
-                    "还没有自动备份（首次导入时会生成）"
-                },
                 enabled = snapshotCount > 0
             ) { onRestoreSnapshot() }
         }
@@ -1908,7 +1883,7 @@ private fun DataSheet(
 @Composable
 private fun DataRow(
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
@@ -1930,11 +1905,13 @@ private fun DataRow(
                     MaterialTheme.colorScheme.outline
                 }
             )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }
