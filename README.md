@@ -1,5 +1,5 @@
 # Integrals
-
+坚决不让这个app碰任何系统级权限。
 极简无广告记账 App —— Kotlin + Jetpack Compose，单 Activity，零第三方依赖。
 
 ## 现在能做什么
