@@ -304,11 +304,11 @@ private fun RangeButton(text: String, modifier: Modifier = Modifier, onClick: ()
     }
 }
 
-/** 一个分类的构成：名称 + 金额 + 占比条 */
+/** 一个分类的构成：名称 + 金额 + 占比条；extra 用于显示转账附加信息 */
 @Composable
 private fun CategorySection(
     title: String,
-    items: List<Pair<String, Long>>,
+    items: List<GroupItem>,
     total: Long
 ) {
     Column {
@@ -318,19 +318,28 @@ private fun CategorySection(
         )
         Spacer(Modifier.height(10.dp))
 
-        items.forEach { (category, amount) ->
-            val ratio = if (total > 0L) amount.toFloat() / total.toFloat() else 0f
+        items.forEach { item ->
+            val ratio = if (total > 0L) item.amount.toFloat() / total.toFloat() else 0f
             Column(Modifier.padding(vertical = 6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = category.ifBlank { "未分类" },
+                        text = item.name.ifBlank { "未分类" },
                         modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodyMedium
                     )
-                    Text(
-                        text = formatYuan(amount),
-                        style = MaterialTheme.typography.bodyMedium
-                    )
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = formatYuan(item.amount),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        if (item.extra != null) {
+                            Text(
+                                text = item.extra,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = "${(ratio * 100).toInt()}%",
@@ -360,19 +369,48 @@ private fun CategorySection(
     }
 }
 
+/** 汇总列表里的一行：名称、真实消费/收入金额、以及可选的附加说明 */
+private data class GroupItem(
+    val name: String,
+    val amount: Long,
+    val extra: String? = null
+)
+
 /** 按分类汇总某一类型（支出/收入）的金额，降序 */
-private fun groupByCategory(records: List<Record>, type: Int): List<Pair<String, Long>> =
+private fun groupByCategory(records: List<Record>, type: Int): List<GroupItem> =
     records.filter { it.type == type }
         .groupBy { it.category }
-        .map { (c, list) -> c to list.sumOf { it.cents } }
-        .sortedByDescending { it.second }
+        .map { (c, list) -> GroupItem(c, list.sumOf { it.cents }) }
+        .sortedByDescending { it.amount }
 
-/** 按付款方式汇总；没选方式的归到「未指定」，不让它们消失 */
-private fun groupByMethod(records: List<Record>, type: Int): List<Pair<String, Long>> =
-    records.filter { it.type == type }
+/**
+ * 按付款方式汇总。没选方式的归到「未指定」，不让它们消失。
+ *
+ * 转账单独处理：它不计入消费金额（条形和占比只看真实消费，与上面的汇总卡片对得上），
+ * 但会以「转出 / 转入」的形式附在对应方式后面，这样能看出钱在方式之间的流动。
+ */
+private fun groupByMethod(records: List<Record>, type: Int): List<GroupItem> {
+    val consumed = records.filter { it.type == type }
         .groupBy { it.payMethod.ifBlank { METHOD_UNSPECIFIED } }
-        .map { (m, list) -> m to list.sumOf { it.cents } }
-        .sortedByDescending { it.second }
+        .mapValues { (_, list) -> list.sumOf { it.cents } }
+
+    // 支出维度看「从哪个方式转出」，收入维度看「转入哪个方式」
+    val transferName: (Record) -> String = if (type == TYPE_EXPENSE) {
+        { it.payMethod.ifBlank { METHOD_UNSPECIFIED } }
+    } else {
+        { it.toMethod.ifBlank { METHOD_UNSPECIFIED } }
+    }
+    val transferred = records.filter { it.isTransfer }
+        .groupBy(transferName)
+        .mapValues { (_, list) -> list.sumOf { it.cents } }
+
+    return (consumed.keys + transferred.keys).map { name ->
+        val extra = transferred[name]?.let {
+            if (type == TYPE_EXPENSE) "转出 ${formatYuan(it)}" else "转入 ${formatYuan(it)}"
+        }
+        GroupItem(name, consumed[name] ?: 0L, extra)
+    }.sortedByDescending { it.amount }
+}
 
 /** 某个月的区间 */
 private fun monthRange(monthKey: Int): Pair<Int, Int> {

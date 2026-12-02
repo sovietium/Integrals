@@ -291,10 +291,11 @@ private fun LedgerScreen(store: RecordStore) {
         records.mapTo(HashSet()) { dayOf(it.ts) }
     }
 
-    // 当前查看日所在周期的预算。没设预算或已关闭时为 null，不能当成 0
-    val budgetInfo = remember(budgetConfig, records, selectedDay) {
+    // 预算只在「查看日与今天同属一个周期」时显示；翻到过去的周期不再显示
+    val budgetInfo = remember(budgetConfig, records, selectedDay, today) {
+        val samePeriod = periodKeyOf(selectedDay, budgetConfig) == periodKeyOf(today, budgetConfig)
         val range = periodRangeOf(selectedDay, budgetConfig)
-        val amount = if (!budgetConfig.enabled) {
+        val amount = if (!budgetConfig.enabled || !samePeriod) {
             null
         } else {
             budgetAmountOf(range.first.toString(), budgetConfig)
@@ -788,6 +789,15 @@ private fun DayHeader(
                         }
                     )
                 }
+
+                // 更多菜单挪到日期行，这样预算行可以整行不渲染，不留空
+                IconButton(onClick = onMore) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "更多",
+                        tint = MaterialTheme.colorScheme.outline
+                    )
+                }
             }
 
             // 当日三项：支出 / 收入 / 结余
@@ -854,14 +864,15 @@ private fun DayHeader(
                 }
             }
 
-            // 预算剩余：预算只管支出，与收入无关；月度收支已移走，位置待定
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                budgetInfo?.let { info ->
+            // 预算剩余：只在今天所在周期显示；翻到历史周期时整行不出现，不留白
+            if (budgetInfo != null) {
+                val info = budgetInfo
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     // 百分比：剩余时是「还剩多少比例」，超支时是「超了多少比例」
                     val ratio = if (info.amount > 0L) {
                         info.remaining.toFloat() / info.amount.toFloat()
@@ -886,7 +897,6 @@ private fun DayHeader(
                         }
                     )
 
-                    // 距离重置还有几天；翻到已经过去的周期时不显示，免得出现负数
                     if (info.daysLeft >= 0) {
                         Spacer(Modifier.width(10.dp))
                         Text(
@@ -900,16 +910,6 @@ private fun DayHeader(
                             maxLines = 1
                         )
                     }
-                }
-
-                Spacer(Modifier.weight(1f))
-
-                IconButton(onClick = onMore) {
-                    Icon(
-                        imageVector = Icons.Default.MoreVert,
-                        contentDescription = "数据备份",
-                        tint = MaterialTheme.colorScheme.outline
-                    )
                 }
             }
         }

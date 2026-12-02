@@ -30,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -72,6 +73,9 @@ fun BudgetScreen(
     var editingPeriod by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var editingText by remember { mutableStateOf("") }
     var pickingAnchor by remember { mutableStateOf(false) }
+    // 临时追加当期预算
+    var addingBudget by remember { mutableStateOf(false) }
+    var addText by remember { mutableStateOf("") }
 
     // 周期基础一改（类型或周起点），已填的一切立即作废
     fun apply(newConfig: BudgetConfig) {
@@ -184,6 +188,18 @@ fun BudgetScreen(
                                 },
                                 trackColor = MaterialTheme.colorScheme.surface
                             )
+
+                            Spacer(Modifier.height(12.dp))
+
+                            // 只给这一期加，不改规则：写进 plan，下一期自动回到原额度
+                            OutlinedButton(
+                                onClick = {
+                                    addText = ""
+                                    addingBudget = true
+                                }
+                            ) {
+                                Text("追加预算")
+                            }
                         }
                     }
                 }
@@ -358,6 +374,54 @@ fun BudgetScreen(
                 }
             }
         }
+    }
+
+    // 追加当期预算：只写进这一期的 plan，不动 fixedAmount，也不影响别的周期
+    if (addingBudget && budget != null) {
+        val delta = parseYuanToCents(addText)
+        AlertDialog(
+            onDismissRequest = { addingBudget = false },
+            title = { Text("追加本周期预算") },
+            text = {
+                Column {
+                    Text(
+                        text = "当前 ${formatYuan(budget)}。追加只作用于这一期，下一期仍按原额度。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = addText,
+                        onValueChange = { s ->
+                            if (s.isEmpty() || s.matches(Regex("^\\d{0,7}(\\.\\d{0,2})?$"))) {
+                                addText = s
+                            }
+                        },
+                        label = { Text("增加金额") },
+                        prefix = { Text("¥") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (delta > 0L) {
+                            onConfigChange(
+                                config.copy(plan = config.plan + (periodKey to budget + delta))
+                            )
+                        }
+                        addingBudget = false
+                    },
+                    enabled = delta > 0L
+                ) { Text("增加") }
+            },
+            dismissButton = {
+                TextButton(onClick = { addingBudget = false }) { Text("取消") }
+            }
+        )
     }
 
     // 自定义周期的起始锚点

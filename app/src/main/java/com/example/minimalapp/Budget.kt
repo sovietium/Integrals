@@ -126,10 +126,17 @@ fun periodKeyOf(dayKey: Int, config: BudgetConfig): String =
 /**
  * 该周期的预算金额（分）。返回 null 表示「未设置」——
  * 未设置和 0 元必须区分，否则会天天判定超支。
+ *
+ * **plan 优先**：这样即使选了「自动恒定」，也能单独给某一期追加预算，
+ * 而且不影响其它周期——下一期没有 plan 记录时自然回落到恒定值。
  */
-fun budgetAmountOf(periodKey: String, config: BudgetConfig): Long? = when (config.mode) {
-    BUDGET_FIXED -> config.fixedAmountCents.takeIf { it > 0L }
-    else -> config.plan[periodKey]?.takeIf { it > 0L }
+fun budgetAmountOf(periodKey: String, config: BudgetConfig): Long? {
+    config.plan[periodKey]?.takeIf { it > 0L }?.let { return it }
+    return if (config.mode == BUDGET_FIXED) {
+        config.fixedAmountCents.takeIf { it > 0L }
+    } else {
+        null
+    }
 }
 
 /** 从某天起往后列 [count] 个周期，用于手动填写列表 */
